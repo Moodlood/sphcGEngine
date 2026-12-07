@@ -1,0 +1,70 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework - Legacy Audio Compatibility Adapter
+// Wraps libsph_gui.a's 4-channel WinMM mixer with generic IDs & safe shutdown.
+// Replaced by framework-owned general PCM AudioMixer in Phase Six (v0.4.1).
+// ============================================================================
+
+import "../platform/win32_ffi.sph";
+
+fn sp_audio_compat_init(volume: f32): void {
+    sph_audio_init();
+    sph_audio_set_volume(volume);
+}
+
+fn sp_audio_compat_shutdown(): void {
+    mut v: i32 = 0;
+    while (v < 4) {
+        sph_audio_trigger_tone(v, 0, 0.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, 100.0 as f32, 0.5 as f32);
+        v = v + 1;
+    }
+    sph_audio_set_volume(0.0 as f32);
+    sph_audio_shutdown();
+}
+
+fn sp_audio_compat_play_sfx(sfx_id: i32): void {
+    // Route retro SFX cues through libsph_gui.a's generic 4-voice synth
+    if (sfx_id == 1) { // Jump
+        sph_audio_trigger_tone(0, 0, 260.0 as f32, 540.0 as f32, 1400.0 as f32, 0.45 as f32, 9.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 2) { // Coin
+        sph_audio_trigger_tone(1, 0, 987.0 as f32, 1318.0 as f32, 3200.0 as f32, 0.40 as f32, 11.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 3) { // Stomp
+        sph_audio_trigger_tone(2, 2, 220.0 as f32, 70.0 as f32, 900.0 as f32, 0.55 as f32, 12.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 4) { // Hurt
+        sph_audio_trigger_tone(2, 3, 300.0 as f32, 110.0 as f32, 800.0 as f32, 0.55 as f32, 8.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 5) { // Spring
+        sph_audio_trigger_tone(1, 1, 280.0 as f32, 920.0 as f32, 2200.0 as f32, 0.50 as f32, 7.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 6) { // Victory
+        sph_audio_trigger_tone(0, 0, 523.0 as f32, 1046.0 as f32, 900.0 as f32, 0.50 as f32, 4.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 7) { // Laser
+        sph_audio_trigger_tone(2, 2, 960.0 as f32, 240.0 as f32, 2400.0 as f32, 0.35 as f32, 13.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 8) { // Boss Hit
+        sph_audio_trigger_tone(3, 3, 180.0 as f32, 55.0 as f32, 600.0 as f32, 0.60 as f32, 6.0 as f32, 0.5 as f32);
+    } else if (sfx_id == 9) { // Crumble
+        sph_audio_trigger_tone(3, 3, 140.0 as f32, 60.0 as f32, 400.0 as f32, 0.35 as f32, 14.0 as f32, 0.5 as f32);
+    } else {
+        sph_audio_trigger_tone(0, 0, 440.0 as f32, 440.0 as f32, 0.0 as f32, 0.30 as f32, 10.0 as f32, 0.5 as f32);
+    }
+}
+
+fn sp_audio_compat_set_bgm(track_id: i32): void {
+    if (track_id <= 0) {
+        sph_audio_trigger_tone(3, 1, 0.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, 100.0 as f32, 0.5 as f32);
+        return;
+    }
+    mut root_hz: f32 = 130.81 as f32; // C3
+    if (track_id == 2) { root_hz = 146.83 as f32; } // D3
+    else if (track_id == 3) { root_hz = 164.81 as f32; } // E3
+    else if (track_id >= 4) { root_hz = 110.0 as f32; } // A2
+    sph_audio_trigger_tone(3, 1, root_hz, root_hz, 0.0 as f32, 0.16 as f32, 1.5 as f32, 0.5 as f32);
+}
+
+fn sp_audio_compat_set_volume(vol: f32): void {
+    sph_audio_set_volume(vol);
+}
+
+fn sp_audio_compat_toggle_mute(): void {
+    sph_audio_toggle_mute();
+}
+
