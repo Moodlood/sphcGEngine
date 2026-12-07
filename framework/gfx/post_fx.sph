@@ -9,6 +9,35 @@
 import "../core/runtime_ffi.sph";
 import "../math/scalar.sph";
 import "canvas.sph";
+import "shader.sph";
+import "render_target.sph";
+import "backend.sph";
+
+struct SpPostFxConfig {
+    bloom_enabled: bool,
+    bloom_threshold: i32,
+    bloom_intensity: f32,
+    vignette_strength: f32,
+    vignette_softness: f32,
+    grade_r: f32,
+    grade_g: f32,
+    grade_b: f32,
+    brightness: f32,
+}
+
+fn sp_postfx_config_default(): SpPostFxConfig {
+    return SpPostFxConfig {
+        bloom_enabled: false,
+        bloom_threshold: 200,
+        bloom_intensity: 0.4 as f32,
+        vignette_strength: 0.0 as f32,
+        vignette_softness: 0.4 as f32,
+        grade_r: 1.0 as f32,
+        grade_g: 1.0 as f32,
+        grade_b: 1.0 as f32,
+        brightness: 0.0 as f32,
+    };
+}
 
 fn sp_fx_vignette(ce: SpCanvas, strength: f32, softness: f32): void {
     if (!ce.is_valid || ce.width <= 0 || ce.height <= 0) { return; }
@@ -128,6 +157,42 @@ fn sp_fx_bloom(ce: SpCanvas, threshold: i32, intensity: f32): void {
         }
 
         sph_free(glow as *void);
+    }
+}
+
+fn sp_postfx_apply_canvas(ce: SpCanvas, cfg: SpPostFxConfig): void {
+    if (!ce.is_valid) { return; }
+    if (cfg.bloom_enabled && cfg.bloom_intensity > (0.001 as f32)) {
+        sp_fx_bloom(ce, cfg.bloom_threshold, cfg.bloom_intensity);
+    }
+    if (!sp_approx_eq(cfg.grade_r, 1.0 as f32, 0.001 as f32) || !sp_approx_eq(cfg.grade_g, 1.0 as f32, 0.001 as f32) || !sp_approx_eq(cfg.grade_b, 1.0 as f32, 0.001 as f32) || sp_abs_f32(cfg.brightness) > (0.001 as f32)) {
+        sp_fx_color_grade(ce, cfg.grade_r, cfg.grade_g, cfg.grade_b, cfg.brightness);
+    }
+    if (cfg.vignette_strength > (0.001 as f32)) {
+        sp_fx_vignette(ce, cfg.vignette_strength, cfg.vignette_softness);
+    }
+}
+
+fn sp_postfx_apply_gl(backend: SpRenderBackend, shader_mgr: *SpShaderManager, post_shader_id: i32, src_rt: *SpRenderTarget, dst_rt: *SpRenderTarget, cfg: SpPostFxConfig): void {
+    unsafe {
+        if ((src_rt as i64) == (0 as i64) || !(*src_rt).valid) { return; }
+        backend.set_render_target(dst_rt);
+        if ((shader_mgr as i64) != (0 as i64) && post_shader_id > 0 && (*shader_mgr).ext.supported) {
+            sp_shader_use(*shader_mgr, post_shader_id);
+            let inner: f32 = sp_clamp_f32((1.0 as f32) - cfg.vignette_softness, 0.1 as f32, 0.95 as f32);
+            sp_shader_set_uniform_4f(*shader_mgr, post_shader_id, "u_fx0", cfg.vignette_strength, inner, 0.0 as f32, 0.0 as f32);
+            sp_shader_set_uniform_4f(*shader_mgr, post_shader_id, "u_fx1", cfg.grade_r, cfg.grade_g, cfg.grade_b, cfg.brightness);
+            backend.set_custom_shader(post_shader_id);
+        }
+        mut cmd = sp_tex_quad_cmd(
+            (*src_rt).texture_id, 0, 0, (*src_rt).width, (*src_rt).height,
+            0.0 as f32, 0.0 as f32, (*src_rt).width as f32, (*src_rt).height as f32
+        );
+        cmd.screen_space = true;
+        cmd.flip_y = (*src_rt).is_gl;
+        backend.draw_textured_quad(&cmd);
+        backend.flush_batches();
+        backend.set_custom_shader(0);
     }
 }
 

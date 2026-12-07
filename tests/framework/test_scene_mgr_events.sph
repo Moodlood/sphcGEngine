@@ -167,7 +167,7 @@ fn main(): i32 {
     xf_p.local_y = 120.0 as f32;
     sp_ecs_add_transform(world, p_ent, xf_p);
     sp_ecs_add_sprite(world, p_ent, sp_sprite_comp_default(3, sp_recti(16, 0, 16, 16)));
-    sp_ecs_add_rigidbody(world, p_ent, sp_rigidbody_comp_default(sp_body_kinematic(), 2.0 as f32));
+    sp_ecs_add_rigidbody(world, p_ent, sp_rigidbody_comp_default(sp_rb_kinematic(), 2.0 as f32));
 
     let c_ent: SpEntityId = sp_ecs_create_entity(world, "TurretBarrel");
     mut xf_c: SpTransformComp = sp_transform_comp_default();

@@ -14,7 +14,7 @@ import "../math/transform.sph";
 import "../anim/sprite_anim.sph";
 import "object.sph";
 
-// Built-in Component IDs (0..7); user custom IDs 8..63 via sp_ecs_register_component
+// Built-in Component IDs (0..10); user custom IDs 11..63 via sp_ecs_register_component
 fn sp_comp_transform(): i32 { return 0; }
 fn sp_comp_sprite(): i32    { return 1; }
 fn sp_comp_rigidbody(): i32 { return 2; }
@@ -23,6 +23,9 @@ fn sp_comp_animator(): i32  { return 4; }
 fn sp_comp_audio(): i32     { return 5; }
 fn sp_comp_emitter(): i32   { return 6; }
 fn sp_comp_camera(): i32    { return 7; }
+fn sp_comp_light(): i32     { return 8; }
+fn sp_comp_tilemap(): i32   { return 9; }
+fn sp_comp_script(): i32    { return 10; }
 fn sp_comp_max_types(): i32 { return 64; }
 
 fn sp_comp_bit(comp_id: i32): i64 {
@@ -43,6 +46,7 @@ fn sp_shape_circle(): i32 { return 1; }
 struct SpTransformComp {
     local_x: f32, local_y: f32, local_rot: f32, local_sx: f32, local_sy: f32,
     world_x: f32, world_y: f32, world_rot: f32, world_sx: f32, world_sy: f32,
+    prev_world_x: f32, prev_world_y: f32, prev_world_rot: f32, prev_world_sx: f32, prev_world_sy: f32,
     m00: f32, m01: f32, m02: f32,
     m10: f32, m11: f32, m12: f32,
     m20: f32, m21: f32, m22: f32,
@@ -59,6 +63,7 @@ struct SpSpriteComp {
     layer: i32,
     sort_order: i32,
     enabled: bool,
+    asset_path: [u8; 64],
 }
 
 struct SpRigidBodyComp {
@@ -72,6 +77,8 @@ struct SpRigidBodyComp {
     friction: f32,
     grounded: bool,
     enabled: bool,
+    body_idx: i32,
+    body_gen: i32,
 }
 
 struct SpColliderComp {
@@ -107,6 +114,9 @@ struct SpAudioSourceComp {
     playing: bool,
     spatial: bool,
     enabled: bool,
+    voice_idx: i32,
+    voice_gen: i32,
+    asset_path: [u8; 64],
 }
 
 struct SpParticleEmitterComp {
@@ -131,11 +141,67 @@ struct SpCameraComp {
     enabled: bool,
 }
 
+struct SpLight2DComp {
+    kind: i32, // 0=point, 1=radial, 2=directional
+    radius: f32,
+    r: f32, g: f32, b: f32,
+    intensity: f32,
+    attenuation_kind: i32,
+    layer_mask: i32,
+    cast_shadows: bool,
+    enabled: bool,
+}
+
+struct SpTilemapComp {
+    cols: i32,
+    rows: i32,
+    tile_w: i32,
+    tile_h: i32,
+    texture_id: i32,
+    tileset_cols: i32,
+    sync_physics: bool,
+    enabled: bool,
+    asset_path: [u8; 64],
+}
+
+struct SpTagScriptComp {
+    script_id: i32,
+    state_i0: i32,
+    state_i1: i32,
+    param_f0: f32,
+    param_f1: f32,
+    enabled: bool,
+    script_name: [u8; 32],
+}
+
+fn sp_comp_str_copy(dst: *void, max_cap: i32, src: string): void {
+    unsafe {
+        let n: i64 = sph_string_len(src);
+        mut w: i32 = 0;
+        mut i: i64 = 0 as i64;
+        while (i < n && w < max_cap - 1) {
+            sp_byte_set(dst, w as i64, sph_string_char_at(src, i));
+            w = w + 1;
+            i = i + (1 as i64);
+        }
+        sp_byte_set(dst, w as i64, 0);
+    }
+}
+
+fn sp_sprite_set_asset(spr: *SpSpriteComp, path: string): void {
+    unsafe {
+        if ((spr as i64) != (0 as i64)) {
+            sp_comp_str_copy(&((*spr).asset_path[0]) as *void, 64, path);
+        }
+    }
+}
+
 // Default component constructors
 fn sp_transform_comp_default(): SpTransformComp {
     return SpTransformComp {
         local_x: 0.0 as f32, local_y: 0.0 as f32, local_rot: 0.0 as f32, local_sx: 1.0 as f32, local_sy: 1.0 as f32,
         world_x: 0.0 as f32, world_y: 0.0 as f32, world_rot: 0.0 as f32, world_sx: 1.0 as f32, world_sy: 1.0 as f32,
+        prev_world_x: 0.0 as f32, prev_world_y: 0.0 as f32, prev_world_rot: 0.0 as f32, prev_world_sx: 1.0 as f32, prev_world_sy: 1.0 as f32,
         m00: 1.0 as f32, m01: 0.0 as f32, m02: 0.0 as f32,
         m10: 0.0 as f32, m11: 1.0 as f32, m12: 0.0 as f32,
         m20: 0.0 as f32, m21: 0.0 as f32, m22: 1.0 as f32,
@@ -144,14 +210,16 @@ fn sp_transform_comp_default(): SpTransformComp {
 }
 
 fn sp_sprite_comp_default(tex_id: i32, src: SpRecti): SpSpriteComp {
-    return SpSpriteComp {
+    mut out = SpSpriteComp {
         texture_id: tex_id,
         src_x: src.x, src_y: src.y, src_w: src.w, src_h: src.h,
         color: -1,
         pivot_x: 0.0 as f32, pivot_y: 0.0 as f32,
         flip_x: false, flip_y: false,
         layer: 0, sort_order: 0, enabled: true,
+        asset_path: [0 as u8; 64],
     };
+    return out;
 }
 
 fn sp_rigidbody_comp_default(kind: i32, mass: f32): SpRigidBodyComp {
@@ -167,6 +235,30 @@ fn sp_rigidbody_comp_default(kind: i32, mass: f32): SpRigidBodyComp {
         gravity_scale: 1.0 as f32, drag: 0.0 as f32,
         restitution: 0.0 as f32, friction: 0.4 as f32,
         grounded: false, enabled: true,
+        body_idx: -1, body_gen: 0,
+    };
+}
+
+fn sp_light_comp_default(radius: f32, r: f32, g: f32, b: f32, intensity: f32): SpLight2DComp {
+    return SpLight2DComp {
+        kind: 0, radius: radius, r: r, g: g, b: b, intensity: intensity,
+        attenuation_kind: 1, layer_mask: -1, cast_shadows: false, enabled: true,
+    };
+}
+
+fn sp_tilemap_comp_default(cols: i32, rows: i32, tile_w: i32, tile_h: i32): SpTilemapComp {
+    return SpTilemapComp {
+        cols: cols, rows: rows, tile_w: tile_w, tile_h: tile_h,
+        texture_id: -1, tileset_cols: 8, sync_physics: true, enabled: true,
+        asset_path: [0 as u8; 64],
+    };
+}
+
+fn sp_script_comp_default(script_id: i32): SpTagScriptComp {
+    return SpTagScriptComp {
+        script_id: script_id, state_i0: 0, state_i1: 0,
+        param_f0: 0.0 as f32, param_f1: 0.0 as f32, enabled: true,
+        script_name: [0 as u8; 32],
     };
 }
 
@@ -334,7 +426,7 @@ fn sp_ecs_create(max_entities: i32): SpEcsWorld {
         mut ecs = SpEcsWorld {
             objects: sp_object_table_create(cap),
             max_entities: cap,
-            next_custom_comp_id: 8,
+            next_custom_comp_id: 11,
             pools: pools_mem,
             signatures: sigs,
             archetypes: archs,
@@ -354,6 +446,9 @@ fn sp_ecs_create(max_entities: i32): SpEcsWorld {
         sp_ecs_register_component_at(ecs, sp_comp_audio(), sizeof(SpAudioSourceComp) as i32, "AudioSource");
         sp_ecs_register_component_at(ecs, sp_comp_emitter(), sizeof(SpParticleEmitterComp) as i32, "ParticleEmitter");
         sp_ecs_register_component_at(ecs, sp_comp_camera(), sizeof(SpCameraComp) as i32, "Camera2D");
+        sp_ecs_register_component_at(ecs, sp_comp_light(), sizeof(SpLight2DComp) as i32, "Light2D");
+        sp_ecs_register_component_at(ecs, sp_comp_tilemap(), sizeof(SpTilemapComp) as i32, "Tilemap");
+        sp_ecs_register_component_at(ecs, sp_comp_script(), sizeof(SpTagScriptComp) as i32, "TagScript");
         return ecs;
     }
 }
@@ -507,7 +602,69 @@ fn sp_ecs_move_entity_archetype(&ecs: SpEcsWorld, slot: i32, new_sig: i64): void
     }
 }
 
+fn sp_pool_grow(pp: *SpComponentPool, new_max: i32): void {
+    unsafe {
+        if (!(*pp).registered || new_max <= (*pp).max_entities) { return; }
+        let old_max: i32 = (*pp).max_entities;
+        let sz: i64 = (*pp).elem_size as i64;
+        let new_dbytes: i64 = (new_max as i64) * sz + (8 as i64);
+        let new_data: *u8 = sph_alloc(new_dbytes) as *u8;
+        memset(new_data as *void, 0, new_dbytes);
+        memcpy(new_data as *void, (*pp).data as *void, (old_max as i64) * sz);
+        sph_free((*pp).data as *void);
+        (*pp).data = new_data;
+
+        (*pp).dense_entities = sp_obj_grow_i32_arr((*pp).dense_entities, old_max, new_max, -1);
+        (*pp).sparse = sp_obj_grow_i32_arr((*pp).sparse, old_max, new_max, -1);
+        (*pp).enabled_flags = sp_obj_grow_i32_arr((*pp).enabled_flags, old_max, new_max, 0);
+        (*pp).max_entities = new_max;
+    }
+}
+
+fn sp_ecs_grow_to(&ecs: SpEcsWorld, new_cap: i32): void {
+    if (new_cap <= ecs.max_entities) { return; }
+    unsafe {
+        let old_cap: i32 = ecs.max_entities;
+        sp_obj_grow_to(ecs.objects, new_cap);
+
+        mut cid: i32 = 0;
+        while (cid < sp_comp_max_types()) {
+            let pp: *SpComponentPool = sp_ecs_pool_ptr(ecs, cid);
+            if ((*pp).registered) {
+                sp_pool_grow(pp, new_cap);
+            }
+            cid = cid + 1;
+        }
+
+        let new_sigs: *i64 = sph_alloc((new_cap as i64) * (8 as i64)) as *i64;
+        memset(new_sigs as *void, 0, (new_cap as i64) * (8 as i64));
+        memcpy(new_sigs as *void, ecs.signatures as *void, (old_cap as i64) * (8 as i64));
+        sph_free(ecs.signatures as *void);
+        ecs.signatures = new_sigs;
+
+        ecs.entity_arch_idx = sp_obj_grow_i32_arr(ecs.entity_arch_idx, old_cap, new_cap, -1);
+        ecs.entity_arch_pos = sp_obj_grow_i32_arr(ecs.entity_arch_pos, old_cap, new_cap, -1);
+
+        let arch_sz: i64 = sizeof(SpArchetypeBucket) as i64;
+        mut a: i32 = 0;
+        while (a < ecs.arch_count) {
+            let ab: *SpArchetypeBucket = ((ecs.archetypes as i64) + ((a as i64) * arch_sz)) as *SpArchetypeBucket;
+            if ((*ab).capacity < new_cap) {
+                (*ab).entities = sp_obj_grow_i32_arr((*ab).entities, (*ab).capacity, new_cap, -1);
+                (*ab).capacity = new_cap;
+            }
+            a = a + 1;
+        }
+        ecs.max_entities = new_cap;
+    }
+}
+
 fn sp_ecs_create_entity(&ecs: SpEcsWorld, name: string): SpEntityId {
+    unsafe {
+        if ((*ecs.objects).free_top == 0 && (*ecs.objects).high_water >= ecs.max_entities) {
+            sp_ecs_grow_to(ecs, ecs.max_entities * 2);
+        }
+    }
     return sp_obj_create(ecs.objects, name);
 }
 
@@ -718,13 +875,19 @@ fn sp_ecs_clear_non_persistent(&ecs: SpEcsWorld): i32 {
 }
 
 fn sp_ecs_query_mask(ecs: SpEcsWorld, required_mask: i64, out_ids: *SpEntityId, max_out: i32): i32 {
+    return sp_ecs_query_filter(ecs, required_mask, 0 as i64, out_ids, max_out);
+}
+
+fn sp_ecs_query_filter(ecs: SpEcsWorld, with_mask: i64, without_mask: i64, out_ids: *SpEntityId, max_out: i32): i32 {
     mut found: i32 = 0;
     let arch_sz: i64 = sizeof(SpArchetypeBucket) as i64;
     unsafe {
         mut a: i32 = 0;
         while (a < ecs.arch_count && found < max_out) {
             let ab: *SpArchetypeBucket = ((ecs.archetypes as i64) + ((a as i64) * arch_sz)) as *SpArchetypeBucket;
-            if (((*ab).signature & required_mask) == required_mask) {
+            let has_with: bool = ((*ab).signature & with_mask) == with_mask;
+            let has_without: bool = ((*ab).signature & without_mask) != (0 as i64);
+            if (has_with && !has_without) {
                 mut k: i32 = 0;
                 while (k < (*ab).count && found < max_out) {
                     let slot: i32 = *(((((*ab).entities) as i64) + ((k as i64) * (4 as i64))) as *i32);
@@ -742,6 +905,18 @@ fn sp_ecs_query_mask(ecs: SpEcsWorld, required_mask: i64, out_ids: *SpEntityId, 
         }
     }
     return found;
+}
+
+// Generic Component Accessors (sphc 0.2.2)
+fn sp_ecs_add<T>(&ecs: SpEcsWorld, id: SpEntityId, comp_id: i32, comp: T): *T {
+    unsafe {
+        mut c: T = comp;
+        return sp_ecs_attach_raw(ecs, id, comp_id, (&c) as *void) as *T;
+    }
+}
+
+fn sp_ecs_get<T>(ecs: SpEcsWorld, id: SpEntityId, comp_id: i32): *T {
+    unsafe { return sp_ecs_get_raw_ptr(ecs, id, comp_id) as *T; }
 }
 
 // Typed Helpers for Built-In Components
@@ -823,4 +998,34 @@ fn sp_ecs_add_camera(&ecs: SpEcsWorld, id: SpEntityId, comp: SpCameraComp): *SpC
 }
 fn sp_ecs_get_camera(ecs: SpEcsWorld, id: SpEntityId): *SpCameraComp {
     unsafe { return sp_ecs_get_raw_ptr(ecs, id, sp_comp_camera()) as *SpCameraComp; }
+}
+
+fn sp_ecs_add_light(&ecs: SpEcsWorld, id: SpEntityId, comp: SpLight2DComp): *SpLight2DComp {
+    unsafe {
+        mut c: SpLight2DComp = comp;
+        return sp_ecs_attach_raw(ecs, id, sp_comp_light(), (&c) as *void) as *SpLight2DComp;
+    }
+}
+fn sp_ecs_get_light(ecs: SpEcsWorld, id: SpEntityId): *SpLight2DComp {
+    unsafe { return sp_ecs_get_raw_ptr(ecs, id, sp_comp_light()) as *SpLight2DComp; }
+}
+
+fn sp_ecs_add_tilemap(&ecs: SpEcsWorld, id: SpEntityId, comp: SpTilemapComp): *SpTilemapComp {
+    unsafe {
+        mut c: SpTilemapComp = comp;
+        return sp_ecs_attach_raw(ecs, id, sp_comp_tilemap(), (&c) as *void) as *SpTilemapComp;
+    }
+}
+fn sp_ecs_get_tilemap(ecs: SpEcsWorld, id: SpEntityId): *SpTilemapComp {
+    unsafe { return sp_ecs_get_raw_ptr(ecs, id, sp_comp_tilemap()) as *SpTilemapComp; }
+}
+
+fn sp_ecs_add_script(&ecs: SpEcsWorld, id: SpEntityId, comp: SpTagScriptComp): *SpTagScriptComp {
+    unsafe {
+        mut c: SpTagScriptComp = comp;
+        return sp_ecs_attach_raw(ecs, id, sp_comp_script(), (&c) as *void) as *SpTagScriptComp;
+    }
+}
+fn sp_ecs_get_script(ecs: SpEcsWorld, id: SpEntityId): *SpTagScriptComp {
+    unsafe { return sp_ecs_get_raw_ptr(ecs, id, sp_comp_script()) as *SpTagScriptComp; }
 }

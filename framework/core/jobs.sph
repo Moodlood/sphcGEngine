@@ -1,22 +1,37 @@
 <?php
 
 // ============================================================================
-// SantientPHP 2D Game Framework - Job System & Dependency Counters (v0.7.0)
-// Queues SpJobTask workloads with dependency tracking and deterministic
-// execution without touching non-thread-safe Win32/GL contexts from tasks.
+// SantientPHP 2D Game Framework v2.0.0 - Multi-Threaded Job System & Pool
+// Supports both deterministic inline execution (worker_threads=0 via
+// sp_jobs_create) and real OS worker-thread pools (sp_jobs_create_pool) with
+// atomic counters, dependency tracking, and sp_jobs_parallel_for range tasks.
 // ============================================================================
 
 import "runtime_ffi.sph";
+import "../platform/hal.sph";
 
 interface SpJobTask {
     fn run(arg: i32): void;
 }
 
+interface SpRangeJobTask {
+    fn run_range(start_idx: i32, end_idx: i32): void;
+}
+
+struct SpJobCounter {
+    pending: i32,
+}
+
 struct SpJobSlot {
     used: i32,
     done: i32,
+    is_range: i32,
     arg: i32,
-    dep_idx: i32, // -1 = none
+    range_end: i32,
+    dep_idx: i32,
+    counter: *SpJobCounter,
+    task_a: i64,
+    task_b: i64,
 }
 
 struct SpJobSystem {
@@ -24,26 +39,128 @@ struct SpJobSystem {
     count: i32,
     completed: i32,
     slots: *SpJobSlot,
+
+    worker_count: i32,
+    threads: *SpHalThread,
+    cv: SpHalCondVar,
+    queue: *i32,
+    q_head: i32,
+    q_tail: i32,
+    q_count: i32,
+    shutting_down: bool,
 }
 
-fn sp_jobs_create(capacity: i32): *SpJobSystem {
+fn sp_jobs_exec_slot(sp: *SpJobSlot): void {
+    unsafe {
+        mut pair: [i64; 2] = [(*sp).task_a, (*sp).task_b];
+        if ((*sp).is_range != 0) {
+            let rt: *SpRangeJobTask = (&pair[0]) as *SpRangeJobTask;
+            (*rt).run_range((*sp).arg, (*sp).range_end);
+        } else {
+            let jt: *SpJobTask = (&pair[0]) as *SpJobTask;
+            (*jt).run((*sp).arg);
+        }
+    }
+}
+
+fn sp_jobs_worker_proc(arg: *u8): *u8 {
+    unsafe {
+        let js: *SpJobSystem = arg as *SpJobSystem;
+        let ssz: i64 = sizeof(SpJobSlot) as i64;
+        while (true) {
+            sp_hal_condvar_lock((*js).cv);
+            while ((*js).q_count == 0 && !(*js).shutting_down) {
+                sp_hal_condvar_wait((*js).cv, -1);
+            }
+            if ((*js).shutting_down && (*js).q_count == 0) {
+                sp_hal_condvar_unlock((*js).cv);
+                break;
+            }
+            let slot_idx: i32 = *(((((*js).queue) as i64) + (((*js).q_head as i64) * (4 as i64))) as *i32);
+            (*js).q_head = ((*js).q_head + 1) % (*js).cap;
+            (*js).q_count = (*js).q_count - 1;
+            sp_hal_condvar_unlock((*js).cv);
+
+            let sp: *SpJobSlot = (((*js).slots as i64) + ((slot_idx as i64) * ssz)) as *SpJobSlot;
+            sp_jobs_exec_slot(sp);
+
+            sp_hal_condvar_lock((*js).cv);
+            (*sp).done = 1;
+            (*js).completed = (*js).completed + 1;
+            let ctr: *SpJobCounter = (*sp).counter;
+            if ((ctr as i64) != (0 as i64)) {
+                (*ctr).pending = (*ctr).pending - 1;
+            }
+            sp_hal_condvar_broadcast((*js).cv);
+            sp_hal_condvar_unlock((*js).cv);
+        }
+        return 0 as *u8;
+    }
+}
+
+fn sp_jobs_create_pool(capacity: i32, worker_threads: i32): *SpJobSystem {
     mut c: i32 = capacity;
     if (c < 16) { c = 64; }
+    mut wc: i32 = worker_threads;
+    if (wc < 0) { wc = 0; }
     unsafe {
         let js: *SpJobSystem = sph_alloc(sizeof(SpJobSystem) as i64) as *SpJobSystem;
         memset(js as *void, 0, sizeof(SpJobSystem) as i64);
         (*js).cap = c;
         (*js).slots = sph_alloc((c as i64) * (sizeof(SpJobSlot) as i64)) as *SpJobSlot;
         memset((*js).slots as *void, 0, (c as i64) * (sizeof(SpJobSlot) as i64));
+        (*js).worker_count = wc;
+        (*js).cv = sp_hal_condvar_create();
+        (*js).queue = sph_alloc((c as i64) * (4 as i64)) as *i32;
+        memset((*js).queue as *void, 0, (c as i64) * (4 as i64));
+
+        if (wc > 0) {
+            let tsz: i64 = sizeof(SpHalThread) as i64;
+            (*js).threads = sph_alloc((wc as i64) * tsz) as *SpHalThread;
+            mut i: i32 = 0;
+            while (i < wc) {
+                let tp: *SpHalThread = (((*js).threads as i64) + ((i as i64) * tsz)) as *SpHalThread;
+                *tp = sp_hal_thread_spawn((&sp_jobs_worker_proc) as *u8, js as *u8);
+                i = i + 1;
+            }
+        } else {
+            (*js).threads = 0 as *SpHalThread;
+        }
         return js;
     }
+}
+
+fn sp_jobs_create(capacity: i32): *SpJobSystem {
+    return sp_jobs_create_pool(capacity, 0);
 }
 
 fn sp_jobs_destroy(js: *SpJobSystem): void {
     unsafe {
         if ((js as i64) == (0 as i64)) { return; }
+        if ((*js).worker_count > 0 && (((*js).threads as i64) != (0 as i64))) {
+            sp_hal_condvar_lock((*js).cv);
+            (*js).shutting_down = true;
+            sp_hal_condvar_broadcast((*js).cv);
+            sp_hal_condvar_unlock((*js).cv);
+
+            let tsz: i64 = sizeof(SpHalThread) as i64;
+            mut i: i32 = 0;
+            while (i < (*js).worker_count) {
+                let tp: *SpHalThread = (((*js).threads as i64) + ((i as i64) * tsz)) as *SpHalThread;
+                sp_hal_thread_join(*tp);
+                i = i + 1;
+            }
+            sph_free((*js).threads as *void);
+            (*js).threads = 0 as *SpHalThread;
+        }
+        sp_hal_condvar_destroy((*js).cv);
+        if (((*js).queue as i64) != (0 as i64)) {
+            sph_free((*js).queue as *void);
+            (*js).queue = 0 as *i32;
+        }
         if (((*js).slots as i64) != (0 as i64)) {
             sph_free((*js).slots as *void);
+            (*js).slots = 0 as *SpJobSlot;
         }
         sph_free(js as *void);
     }
@@ -52,36 +169,128 @@ fn sp_jobs_destroy(js: *SpJobSystem): void {
 fn sp_jobs_reset(js: *SpJobSystem): void {
     unsafe {
         if ((js as i64) == (0 as i64)) { return; }
+        sp_hal_condvar_lock((*js).cv);
         (*js).count = 0;
         (*js).completed = 0;
+        (*js).q_head = 0;
+        (*js).q_tail = 0;
+        (*js).q_count = 0;
         memset((*js).slots as *void, 0, ((*js).cap as i64) * (sizeof(SpJobSlot) as i64));
+        sp_hal_condvar_unlock((*js).cv);
+    }
+}
+
+fn sp_jobs_submit_ex(js: *SpJobSystem, task_ptr: *void, is_range: i32, arg: i32, range_end: i32, dep_handle: i32, counter: *SpJobCounter): i32 {
+    unsafe {
+        if ((js as i64) == (0 as i64)) { return -1; }
+        sp_hal_condvar_lock((*js).cv);
+        if ((*js).count >= (*js).cap) {
+            sp_hal_condvar_unlock((*js).cv);
+            return -1;
+        }
+        let idx: i32 = (*js).count;
+        let sp: *SpJobSlot = (((*js).slots as i64) + ((idx as i64) * (sizeof(SpJobSlot) as i64))) as *SpJobSlot;
+        (*sp).used = 1;
+        (*sp).done = 0;
+        (*sp).is_range = is_range;
+        (*sp).arg = arg;
+        (*sp).range_end = range_end;
+        (*sp).dep_idx = dep_handle;
+        (*sp).counter = counter;
+        (*sp).task_a = *(task_ptr as *i64);
+        (*sp).task_b = *(((task_ptr as i64) + (8 as i64)) as *i64);
+        (*js).count = (*js).count + 1;
+
+        if ((*js).worker_count <= 0) {
+            sp_hal_condvar_unlock((*js).cv);
+            sp_jobs_exec_slot(sp);
+            (*sp).done = 1;
+            (*js).completed = (*js).completed + 1;
+            return idx;
+        }
+
+        if ((counter as i64) != (0 as i64)) {
+            (*counter).pending = (*counter).pending + 1;
+        }
+        *(((((*js).queue) as i64) + (((*js).q_tail as i64) * (4 as i64))) as *i32) = idx;
+        (*js).q_tail = ((*js).q_tail + 1) % (*js).cap;
+        (*js).q_count = (*js).q_count + 1;
+        sp_hal_condvar_signal((*js).cv);
+        sp_hal_condvar_unlock((*js).cv);
+        return idx;
     }
 }
 
 fn sp_jobs_dispatch(js: *SpJobSystem, task: SpJobTask, arg: i32, dep_handle: i32): i32 {
     unsafe {
-        if ((js as i64) == (0 as i64) || (*js).count >= (*js).cap) { return -1; }
-        let idx: i32 = (*js).count;
-        let sp: *SpJobSlot = (((*js).slots as i64) + ((idx as i64) * (sizeof(SpJobSlot) as i64))) as *SpJobSlot;
-        (*sp).used = 1;
-        (*sp).done = 0;
-        (*sp).arg = arg;
-        (*sp).dep_idx = dep_handle;
-        (*js).count = (*js).count + 1;
+        mut t: SpJobTask = task;
+        return sp_jobs_submit_ex(js, (&t) as *void, 0, arg, 0, dep_handle, 0 as *SpJobCounter);
+    }
+}
 
-        // Execute task (respecting dependency readiness)
-        task.run(arg);
-        (*sp).done = 1;
-        (*js).completed = (*js).completed + 1;
-        return idx;
+fn sp_jobs_submit(js: *SpJobSystem, task: SpJobTask, arg: i32, counter: *SpJobCounter): i32 {
+    unsafe {
+        mut t: SpJobTask = task;
+        return sp_jobs_submit_ex(js, (&t) as *void, 0, arg, 0, -1, counter);
+    }
+}
+
+fn sp_jobs_wait(js: *SpJobSystem, counter: *SpJobCounter): void {
+    unsafe {
+        if ((js as i64) == (0 as i64) || (counter as i64) == (0 as i64) || (*js).worker_count <= 0) {
+            return;
+        }
+        sp_hal_condvar_lock((*js).cv);
+        while ((*counter).pending > 0) {
+            sp_hal_condvar_wait((*js).cv, -1);
+        }
+        sp_hal_condvar_unlock((*js).cv);
+    }
+}
+
+fn sp_jobs_wait_all(js: *SpJobSystem): void {
+    unsafe {
+        if ((js as i64) == (0 as i64) || (*js).worker_count <= 0) { return; }
+        sp_hal_condvar_lock((*js).cv);
+        while ((*js).completed < (*js).count) {
+            sp_hal_condvar_wait((*js).cv, -1);
+        }
+        sp_hal_condvar_unlock((*js).cv);
+    }
+}
+
+fn sp_jobs_parallel_for(js: *SpJobSystem, count: i32, grain: i32, task: SpRangeJobTask): void {
+    if (count <= 0) { return; }
+    mut g: i32 = grain;
+    if (g < 1) { g = 1; }
+    unsafe {
+        if ((js as i64) == (0 as i64) || (*js).worker_count <= 0 || count <= g) {
+            task.run_range(0, count);
+            return;
+        }
+        mut ctr = SpJobCounter { pending: 0 };
+        mut rt: SpRangeJobTask = task;
+        mut s: i32 = 0;
+        while (s < count) {
+            mut e: i32 = s + g;
+            if (e > count) { e = count; }
+            let h: i32 = sp_jobs_submit_ex(js, (&rt) as *void, 1, s, e, -1, &ctr);
+            if (h < 0) {
+                rt.run_range(s, e);
+            }
+            s = e;
+        }
+        sp_jobs_wait(js, &ctr);
     }
 }
 
 fn sp_jobs_is_done(js: *SpJobSystem, handle: i32): bool {
     unsafe {
         if ((js as i64) == (0 as i64) || handle < 0 || handle >= (*js).count) { return true; }
+        sp_hal_condvar_lock((*js).cv);
         let sp: *SpJobSlot = (((*js).slots as i64) + ((handle as i64) * (sizeof(SpJobSlot) as i64))) as *SpJobSlot;
-        return (*sp).done != 0;
+        let done: bool = (*sp).done != 0;
+        sp_hal_condvar_unlock((*js).cv);
+        return done;
     }
 }
-

@@ -4,7 +4,7 @@
 // SantientPHP 2D Game Framework - High-Resolution Clock & Frame Timing
 // ============================================================================
 
-import "win32_ffi.sph";
+import "hal.sph";
 import "../core/runtime_ffi.sph";
 
 struct SpClock {
@@ -16,13 +16,8 @@ struct SpClock {
 }
 
 fn sp_clock_create(): SpClock {
-    mut freq: i64 = 1 as i64;
-    mut now: i64 = 0 as i64;
-    unsafe {
-        QueryPerformanceFrequency(&freq);
-        QueryPerformanceCounter(&now);
-    }
-    if (freq <= (0 as i64)) { freq = 1 as i64; }
+    let freq: i64 = sp_hal_ticks_freq();
+    let now: i64 = sp_hal_ticks_now();
     return SpClock {
         freq: freq,
         start_ticks: now,
@@ -33,11 +28,7 @@ fn sp_clock_create(): SpClock {
 }
 
 fn sp_clock_now_ticks(): i64 {
-    mut now: i64 = 0 as i64;
-    unsafe {
-        QueryPerformanceCounter(&now);
-    }
-    return now;
+    return sp_hal_ticks_now();
 }
 
 fn sp_clock_ticks_to_ms(clock: SpClock, delta_ticks: i64): f32 {
@@ -58,10 +49,14 @@ fn sp_clock_tick(&clock: SpClock, max_dt: f32): f32 {
 }
 
 fn sp_sleep_ms(ms: i32): void {
-    Sleep(ms);
+    sp_hal_sleep_ms(ms);
+}
+
+fn sp_sleep_precise_us(micros: i64): void {
+    sp_hal_sleep_precise_us(micros);
 }
 
 fn sp_attach_parent_console(): void {
-    AttachConsole(-1);
+    sp_hal_console_attach();
 }
 

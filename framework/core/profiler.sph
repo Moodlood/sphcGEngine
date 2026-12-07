@@ -7,7 +7,7 @@
 // ============================================================================
 
 import "runtime_ffi.sph";
-import "../platform/win32_ffi.sph";
+import "../platform/hal.sph";
 
 struct SpProfZone {
     used: i32,
@@ -34,9 +34,7 @@ fn sp_prof_create(): *SpProfiler {
     unsafe {
         let p: *SpProfiler = sph_alloc(sizeof(SpProfiler) as i64) as *SpProfiler;
         memset(p as *void, 0, sizeof(SpProfiler) as i64);
-        mut freq: i64 = 1000000 as i64;
-        QueryPerformanceFrequency(&freq);
-        if (freq <= (0 as i64)) { freq = 1000000 as i64; }
+        let freq: i64 = sp_hal_ticks_freq();
         (*p).freq = freq;
         (*p).history = sph_alloc((64 * 4) as i64) as *f32;
         memset((*p).history as *void, 0, (64 * 4) as i64);
@@ -56,11 +54,7 @@ fn sp_prof_destroy(p: *SpProfiler): void {
 }
 
 fn sp_prof_now_ticks(): i64 {
-    unsafe {
-        mut t: i64 = 0 as i64;
-        QueryPerformanceCounter(&t);
-        return t;
-    }
+    return sp_hal_ticks_now();
 }
 
 fn sp_prof_begin_frame(p: *SpProfiler): void {

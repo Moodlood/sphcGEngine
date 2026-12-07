@@ -165,6 +165,55 @@ fn sp_obj_slot_id(tbl: *SpObjectTable, slot: i32): SpEntityId {
     }
 }
 
+fn sp_obj_grow_i32_arr(old_ptr: *i32, old_cap: i32, new_cap: i32, fill_val: i32): *i32 {
+    unsafe {
+        let new_bytes: i64 = (new_cap as i64) * (4 as i64);
+        let mem: *i32 = sph_alloc(new_bytes) as *i32;
+        if ((old_ptr as i64) != (0 as i64) && old_cap > 0) {
+            memcpy(mem as *void, old_ptr as *void, (old_cap as i64) * (4 as i64));
+            sph_free(old_ptr as *void);
+        }
+        mut i: i32 = old_cap;
+        while (i < new_cap) {
+            *(((mem as i64) + ((i as i64) * (4 as i64))) as *i32) = fill_val;
+            i = i + 1;
+        }
+        return mem;
+    }
+}
+
+fn sp_obj_grow_to(tbl: *SpObjectTable, new_cap: i32): bool {
+    unsafe {
+        if ((tbl as i64) == (0 as i64) || new_cap <= (*tbl).capacity) { return false; }
+        let old_cap: i32 = (*tbl).capacity;
+        (*tbl).free_list       = sp_obj_grow_i32_arr((*tbl).free_list, old_cap, new_cap, 0);
+        (*tbl).generations     = sp_obj_grow_i32_arr((*tbl).generations, old_cap, new_cap, 1);
+        (*tbl).alive           = sp_obj_grow_i32_arr((*tbl).alive, old_cap, new_cap, 0);
+        (*tbl).active          = sp_obj_grow_i32_arr((*tbl).active, old_cap, new_cap, 0);
+        (*tbl).visible         = sp_obj_grow_i32_arr((*tbl).visible, old_cap, new_cap, 0);
+        (*tbl).persistent      = sp_obj_grow_i32_arr((*tbl).persistent, old_cap, new_cap, 0);
+        (*tbl).pending_destroy = sp_obj_grow_i32_arr((*tbl).pending_destroy, old_cap, new_cap, 0);
+        (*tbl).tags            = sp_obj_grow_i32_arr((*tbl).tags, old_cap, new_cap, 0);
+        (*tbl).layers          = sp_obj_grow_i32_arr((*tbl).layers, old_cap, new_cap, 0);
+        (*tbl).parents         = sp_obj_grow_i32_arr((*tbl).parents, old_cap, new_cap, -1);
+        (*tbl).first_children  = sp_obj_grow_i32_arr((*tbl).first_children, old_cap, new_cap, -1);
+        (*tbl).next_siblings   = sp_obj_grow_i32_arr((*tbl).next_siblings, old_cap, new_cap, -1);
+        (*tbl).prev_siblings   = sp_obj_grow_i32_arr((*tbl).prev_siblings, old_cap, new_cap, -1);
+
+        let stride: i64 = sp_obj_name_stride() as i64;
+        let new_nbytes: i64 = (new_cap as i64) * stride + (8 as i64);
+        let new_names: *u8 = sph_alloc(new_nbytes) as *u8;
+        memset(new_names as *void, 0, new_nbytes);
+        if (((*tbl).names as i64) != (0 as i64) && old_cap > 0) {
+            memcpy(new_names as *void, (*tbl).names as *void, (old_cap as i64) * stride);
+            sph_free((*tbl).names as *void);
+        }
+        (*tbl).names = new_names;
+        (*tbl).capacity = new_cap;
+        return true;
+    }
+}
+
 fn sp_obj_create(tbl: *SpObjectTable, name: string): SpEntityId {
     mut slot: i32 = -1;
     unsafe {
@@ -172,9 +221,14 @@ fn sp_obj_create(tbl: *SpObjectTable, name: string): SpEntityId {
         if ((*tbl).free_top > 0) {
             (*tbl).free_top = (*tbl).free_top - 1;
             slot = *(((((*tbl).free_list) as i64) + (((*tbl).free_top as i64) * (4 as i64))) as *i32);
-        } else if ((*tbl).high_water < (*tbl).capacity) {
-            slot = (*tbl).high_water;
-            (*tbl).high_water = (*tbl).high_water + 1;
+        } else {
+            if ((*tbl).high_water >= (*tbl).capacity) {
+                sp_obj_grow_to(tbl, (*tbl).capacity * 2);
+            }
+            if ((*tbl).high_water < (*tbl).capacity) {
+                slot = (*tbl).high_water;
+                (*tbl).high_water = (*tbl).high_water + 1;
+            }
         }
         if (slot < 0) {
             return sp_entity_null();

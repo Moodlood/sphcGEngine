@@ -1,0 +1,240 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Engine v2.0.0 - Runtime Sprite Texture Atlas Packer
+// Packs multiple SpDecodedImage assets into a single RGBA atlas with padding,
+// lookup by normalized name, and .bmp + .spatlas save/load round-trip.
+// ============================================================================
+
+import "../core/runtime_ffi.sph";
+import "../math/geom.sph";
+import "binary.sph";
+import "image_decoders.sph";
+
+struct SpAtlasEntry {
+    name: [u8; 64],
+    name_len: i32,
+    name_hash: i64,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+struct SpTextureAtlas {
+    width: i32,
+    height: i32,
+    padding: i32,
+    pixels: *i32,
+    entry_cap: i32,
+    entry_count: i32,
+    entries: *SpAtlasEntry,
+    cur_x: i32,
+    cur_y: i32,
+    row_h: i32,
+}
+
+fn sp_atlas_hash_name(name: string, out_arr: *u8, out_len: *i32): i64 {
+    let slen: i64 = sph_string_len(name);
+    mut n: i32 = 0;
+    mut h: i64 = 2166136261 as i64;
+    let prime: i64 = 16777619 as i64;
+    mut i: i64 = 0 as i64;
+    unsafe {
+        while (i < slen && n < 63) {
+            mut c: i32 = sph_string_char_at(name, i);
+            if (c == 92) { c = 47; }
+            if (c >= 65 && c <= 90) { c = c + 32; }
+            let dst: *u8 = ((out_arr as i64) + (n as i64)) as *u8;
+            *dst = c as u8;
+            h = (h ^ (c as i64)) * prime;
+            n = n + 1;
+            i = i + 1 as i64;
+        }
+        let term: *u8 = ((out_arr as i64) + (n as i64)) as *u8;
+        *term = 0 as u8;
+        *out_len = n;
+    }
+    return h;
+}
+
+fn sp_atlas_create(width: i32, height: i32, padding: i32, max_entries: i32): SpTextureAtlas {
+    mut w: i32 = width; if (w < 64) { w = 256; }
+    mut h: i32 = height; if (h < 64) { h = 256; }
+    mut pad: i32 = padding; if (pad < 0) { pad = 1; }
+    mut cap: i32 = max_entries; if (cap < 8) { cap = 64; }
+    let pbytes: i64 = (w as i64) * (h as i64) * (4 as i64);
+    let esz: i64 = sizeof(SpAtlasEntry) as i64;
+    unsafe {
+        let px: *i32 = sph_alloc(pbytes) as *i32;
+        memset(px as *void, 0, pbytes);
+        let ents: *SpAtlasEntry = sph_alloc((cap as i64) * esz) as *SpAtlasEntry;
+        memset(ents as *void, 0, (cap as i64) * esz);
+        return SpTextureAtlas {
+            width: w, height: h, padding: pad, pixels: px,
+            entry_cap: cap, entry_count: 0, entries: ents,
+            cur_x: pad, cur_y: pad, row_h: 0,
+        };
+    }
+}
+
+fn sp_atlas_destroy(&atlas: SpTextureAtlas): void {
+    unsafe {
+        if ((atlas.pixels as i64) != (0 as i64)) {
+            sph_free(atlas.pixels as *void);
+            atlas.pixels = 0 as *i32;
+        }
+        if ((atlas.entries as i64) != (0 as i64)) {
+            sph_free(atlas.entries as *void);
+            atlas.entries = 0 as *SpAtlasEntry;
+        }
+    }
+    atlas.entry_count = 0;
+    atlas.width = 0;
+    atlas.height = 0;
+}
+
+fn sp_atlas_pack_image(&atlas: SpTextureAtlas, name: string, img: *SpDecodedImage): bool {
+    unsafe {
+        if ((img as i64) == (0 as i64)) { return false; }
+        if (!(*img).valid || (*img).width <= 0 || (*img).height <= 0) { return false; }
+        if (atlas.entry_count >= atlas.entry_cap) { return false; }
+
+        let iw: i32 = (*img).width;
+        let ih: i32 = (*img).height;
+        let pad: i32 = atlas.padding;
+
+        if (atlas.cur_x + iw + pad > atlas.width) {
+            atlas.cur_x = pad;
+            atlas.cur_y = atlas.cur_y + atlas.row_h + pad;
+            atlas.row_h = 0;
+        }
+        if (atlas.cur_y + ih + pad > atlas.height) { return false; }
+        if (atlas.cur_x + iw + pad > atlas.width) { return false; }
+
+        let dst_x: i32 = atlas.cur_x;
+        let dst_y: i32 = atlas.cur_y;
+
+        // Blit ARGB8888 pixels row by row
+        mut r: i32 = 0;
+        while (r < ih) {
+            let src_row: *void = (((*img).pixels as i64) + (((r as i64) * (iw as i64)) * (4 as i64))) as *void;
+            let dst_off: i64 = (((dst_y + r) as i64) * (atlas.width as i64) + (dst_x as i64)) * (4 as i64);
+            let dst_row: *void = ((atlas.pixels as i64) + dst_off) as *void;
+            memcpy(dst_row, src_row, (iw as i64) * (4 as i64));
+            r = r + 1;
+        }
+
+        let esz: i64 = sizeof(SpAtlasEntry) as i64;
+        let ep: *SpAtlasEntry = ((atlas.entries as i64) + ((atlas.entry_count as i64) * esz)) as *SpAtlasEntry;
+        mut nlen: i32 = 0;
+        let nhash: i64 = sp_atlas_hash_name(name, (&((*ep).name[0])) as *u8, &nlen);
+        (*ep).name_len = nlen;
+        (*ep).name_hash = nhash;
+        (*ep).x = dst_x;
+        (*ep).y = dst_y;
+        (*ep).w = iw;
+        (*ep).h = ih;
+        atlas.entry_count = atlas.entry_count + 1;
+
+        atlas.cur_x = atlas.cur_x + iw + pad;
+        if (ih > atlas.row_h) { atlas.row_h = ih; }
+        return true;
+    }
+}
+
+fn sp_atlas_find(&atlas: SpTextureAtlas, name: string, out_rect: *SpRecti): bool {
+    let nbuf: [u8; 64] = [0 as u8; 64];
+    mut nlen: i32 = 0;
+    let nh: i64 = sp_atlas_hash_name(name, (&(nbuf[0])) as *u8, &nlen);
+    let esz: i64 = sizeof(SpAtlasEntry) as i64;
+    unsafe {
+        mut i: i32 = 0;
+        while (i < atlas.entry_count) {
+            let ep: *SpAtlasEntry = ((atlas.entries as i64) + ((i as i64) * esz)) as *SpAtlasEntry;
+            if ((*ep).name_hash == nh && (*ep).name_len == nlen) {
+                mut eq: bool = true;
+                mut k: i32 = 0;
+                while (k < nlen) {
+                    if ((*ep).name[k] != nbuf[k]) { eq = false; break; }
+                    k = k + 1;
+                }
+                if (eq) {
+                    *out_rect = SpRecti { x: (*ep).x, y: (*ep).y, w: (*ep).w, h: (*ep).h };
+                    return true;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    return false;
+}
+
+fn sp_atlas_to_decoded_image(&atlas: SpTextureAtlas): SpDecodedImage {
+    let pbytes: i64 = (atlas.width as i64) * (atlas.height as i64) * (4 as i64);
+    unsafe {
+        let px: *void = sph_alloc(pbytes);
+        memcpy(px, atlas.pixels as *void, pbytes);
+        return SpDecodedImage {
+            valid: true, width: atlas.width, height: atlas.height,
+            pixels: px as *i32, byte_size: pbytes,
+        };
+    }
+}
+
+fn sp_atlas_append_str(sb: *SpByteBuf, s: string): void {
+    let slen: i64 = sph_string_len(s);
+    mut i: i64 = 0 as i64;
+    while (i < slen) { sp_byte_buf_append_u8(sb, sph_string_char_at(s, i)); i = i + 1 as i64; }
+}
+
+fn sp_atlas_append_i32(sb: *SpByteBuf, v: i32): void {
+    mut n: i32 = v;
+    if (n < 0) { sp_byte_buf_append_u8(sb, 45); n = -n; }
+    if (n == 0) { sp_byte_buf_append_u8(sb, 48); return; }
+    mut digs: [i32; 16] = [0; 16];
+    mut d: i32 = 0;
+    while (n > 0 && d < 16) {
+        digs[d] = 48 + (n % 10);
+        n = n / 10;
+        d = d + 1;
+    }
+    while (d > 0) {
+        d = d - 1;
+        sp_byte_buf_append_u8(sb, digs[d]);
+    }
+}
+
+fn sp_atlas_save_files(&atlas: SpTextureAtlas, bmp_path: string, meta_path: string): bool {
+    if (!sp_encode_bmp_file(bmp_path, atlas.width, atlas.height, atlas.pixels)) {
+        return false;
+    }
+    mut sb: SpByteBuf = sp_byte_buf_create(512 as i64);
+    let esz: i64 = sizeof(SpAtlasEntry) as i64;
+    sp_atlas_append_str(&sb, "ATLS|");
+    sp_atlas_append_i32(&sb, atlas.width); sp_byte_buf_append_u8(&sb, 124);
+    sp_atlas_append_i32(&sb, atlas.height); sp_byte_buf_append_u8(&sb, 124);
+    sp_atlas_append_i32(&sb, atlas.padding); sp_byte_buf_append_u8(&sb, 124);
+    sp_atlas_append_i32(&sb, atlas.entry_count); sp_byte_buf_append_u8(&sb, 10);
+
+    unsafe {
+        mut i: i32 = 0;
+        while (i < atlas.entry_count) {
+            let ep: *SpAtlasEntry = ((atlas.entries as i64) + ((i as i64) * esz)) as *SpAtlasEntry;
+            mut k: i32 = 0;
+            while (k < (*ep).name_len) {
+                sp_byte_buf_append_u8(&sb, (*ep).name[k] as i32);
+                k = k + 1;
+            }
+            sp_byte_buf_append_u8(&sb, 124);
+            sp_atlas_append_i32(&sb, (*ep).x); sp_byte_buf_append_u8(&sb, 124);
+            sp_atlas_append_i32(&sb, (*ep).y); sp_byte_buf_append_u8(&sb, 124);
+            sp_atlas_append_i32(&sb, (*ep).w); sp_byte_buf_append_u8(&sb, 124);
+            sp_atlas_append_i32(&sb, (*ep).h); sp_byte_buf_append_u8(&sb, 10);
+            i = i + 1;
+        }
+    }
+    let ok: bool = sp_byte_buf_write_file(&sb, meta_path);
+    sp_byte_buf_destroy(sb);
+    return ok;
+}

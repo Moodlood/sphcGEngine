@@ -15,16 +15,21 @@ import "canvas.sph";
 import "texture.sph";
 import "texture_manager.sph";
 import "camera.sph";
+import "render_target.sph";
 import "backend.sph";
 
 struct SpCanvasBackendState {
     canvas: *SpCanvas,
+    base_canvas: *SpCanvas,
+    active_rt: *SpRenderTarget,
     tex_mgr: *SpTextureManager,
     cam: *SpCamera2D,
     vp_x: i32,
     vp_y: i32,
     vp_w: i32,
     vp_h: i32,
+    clip_stack: [SpRecti; 16],
+    clip_depth: i32,
     draw_calls: i32,
     batch_flushes: i32,
     sprites_submitted: i32,
@@ -35,33 +40,52 @@ struct SpCanvasBackendState {
     last_tex_id: i32,
     last_blend: i32,
     batch_open: bool,
+    frame_presented: bool,
 }
 
 fn sp_canvas_state_create(canvas: *SpCanvas, tex_mgr: *SpTextureManager, w: i32, h: i32): *SpCanvasBackendState {
     unsafe {
         let st: *SpCanvasBackendState = sph_alloc(sizeof(SpCanvasBackendState) as i64) as *SpCanvasBackendState;
+        memset(st as *void, 0, sizeof(SpCanvasBackendState) as i64);
         let cp: *SpCamera2D = sph_alloc(sizeof(SpCamera2D) as i64) as *SpCamera2D;
         let def_cam: SpCamera2D = sp_camera_create(0, 0, w, h);
         memcpy(cp as *void, (&def_cam) as *void, sizeof(SpCamera2D) as i64);
 
         (*st).canvas = canvas;
+        (*st).base_canvas = canvas;
+        (*st).active_rt = 0 as *SpRenderTarget;
         (*st).tex_mgr = tex_mgr;
         (*st).cam = cp;
         (*st).vp_x = 0;
         (*st).vp_y = 0;
         (*st).vp_w = w;
         (*st).vp_h = h;
-        (*st).draw_calls = 0;
-        (*st).batch_flushes = 0;
-        (*st).sprites_submitted = 0;
-        (*st).quads_submitted = 0;
-        (*st).lines_submitted = 0;
-        (*st).circles_submitted = 0;
-        (*st).culled_sprites = 0;
+        (*st).clip_depth = 0;
         (*st).last_tex_id = -1;
         (*st).last_blend = -1;
         (*st).batch_open = false;
+        (*st).frame_presented = false;
         return st;
+    }
+}
+
+fn sp_canvas_state_rebind_targets(st: *SpCanvasBackendState, canvas: *SpCanvas, tex_mgr: *SpTextureManager): void {
+    unsafe {
+        if ((st as i64) == (0 as i64)) { return; }
+        if (((*st).active_rt as i64) == (0 as i64)) {
+            (*st).canvas = canvas;
+        }
+        (*st).base_canvas = canvas;
+        (*st).tex_mgr = tex_mgr;
+    }
+}
+
+fn sp_canvas_state_consume_presented(st: *SpCanvasBackendState): bool {
+    unsafe {
+        if ((st as i64) == (0 as i64)) { return false; }
+        let out: bool = (*st).frame_presented;
+        (*st).frame_presented = false;
+        return out;
     }
 }
 
@@ -101,6 +125,7 @@ fn sp_canvas_state_begin_frame(st: *SpCanvasBackendState, clear_color: i32): voi
         (*st).last_tex_id = -1;
         (*st).last_blend = -1;
         (*st).batch_open = false;
+        (*st).frame_presented = false;
 
         let c: SpCanvas = sp_canvas_from_ptr((*st).canvas);
         if (!c.is_valid) { return; }
@@ -113,9 +138,81 @@ fn sp_canvas_state_end_frame(st: *SpCanvasBackendState): void {
     unsafe {
         if ((st as i64) == (0 as i64)) { return; }
         let c: SpCanvas = sp_canvas_from_ptr((*st).canvas);
-        if (c.is_valid) {
+        if (c.is_valid && !c.owns_pixels && ((c.handle as i64) != (0 as i64))) {
             sp_canvas_present(c);
+            (*st).frame_presented = true;
         }
+    }
+}
+
+fn sp_canvas_state_active_bounds(st: *SpCanvasBackendState, &bx: i32, &by: i32, &bw: i32, &bh: i32): void {
+    unsafe {
+        bx = (*st).vp_x;
+        by = (*st).vp_y;
+        bw = (*st).vp_w;
+        bh = (*st).vp_h;
+        if ((*st).clip_depth > 0) {
+            let r: SpRecti = (*st).clip_stack[(*st).clip_depth - 1];
+            let x0: i32 = sp_max_i32(bx, r.x);
+            let y0: i32 = sp_max_i32(by, r.y);
+            let x1: i32 = sp_min_i32(bx + bw, r.x + r.w);
+            let y1: i32 = sp_min_i32(by + bh, r.y + r.h);
+            bx = x0;
+            by = y0;
+            bw = sp_max_i32(0, x1 - x0);
+            bh = sp_max_i32(0, y1 - y0);
+        }
+    }
+}
+
+fn sp_canvas_state_set_render_target(st: *SpCanvasBackendState, rt: *SpRenderTarget): void {
+    unsafe {
+        if ((st as i64) == (0 as i64)) { return; }
+        sp_canvas_state_flush(st);
+        mut rt_ok: bool = false;
+        if ((rt as i64) != (0 as i64)) { rt_ok = (*rt).valid; }
+        if (!rt_ok) {
+            (*st).active_rt = 0 as *SpRenderTarget;
+            (*st).canvas = (*st).base_canvas;
+            let c: SpCanvas = sp_canvas_from_ptr((*st).canvas);
+            if (c.is_valid) {
+                (*st).vp_x = 0; (*st).vp_y = 0;
+                (*st).vp_w = c.width; (*st).vp_h = c.height;
+            }
+        } else {
+            (*st).active_rt = rt;
+            (*st).canvas = &((*rt).offscreen_canvas);
+            (*st).vp_x = 0; (*st).vp_y = 0;
+            (*st).vp_w = (*rt).width; (*st).vp_h = (*rt).height;
+        }
+    }
+}
+
+fn sp_canvas_state_push_clip(st: *SpCanvasBackendState, rect: *SpRecti): void {
+    unsafe {
+        if ((st as i64) == (0 as i64) || (rect as i64) == (0 as i64)) { return; }
+        if ((*st).clip_depth >= 16) { return; }
+        mut r = SpRecti { x: (*rect).x, y: (*rect).y, w: (*rect).w, h: (*rect).h };
+        if ((*st).clip_depth > 0) {
+            let prev: SpRecti = (*st).clip_stack[(*st).clip_depth - 1];
+            let x0: i32 = sp_max_i32(prev.x, r.x);
+            let y0: i32 = sp_max_i32(prev.y, r.y);
+            let x1: i32 = sp_min_i32(prev.x + prev.w, r.x + r.w);
+            let y1: i32 = sp_min_i32(prev.y + prev.h, r.y + r.h);
+            r.x = x0; r.y = y0;
+            r.w = sp_max_i32(0, x1 - x0);
+            r.h = sp_max_i32(0, y1 - y0);
+        }
+        (*st).clip_stack[(*st).clip_depth] = r;
+        (*st).clip_depth = (*st).clip_depth + 1;
+    }
+}
+
+fn sp_canvas_state_pop_clip(st: *SpCanvasBackendState): void {
+    unsafe {
+        if ((st as i64) == (0 as i64)) { return; }
+        if ((*st).clip_depth <= 0) { return; }
+        (*st).clip_depth = (*st).clip_depth - 1;
     }
 }
 
@@ -190,10 +287,12 @@ fn sp_canvas_state_draw_quad(st: *SpCanvasBackendState, cmd: *SpRenderQuadCmd): 
             let iw: i32 = sw as i32;
             let ih: i32 = sh as i32;
 
-            mut x0: i32 = ix; if (x0 < (*st).vp_x) { x0 = (*st).vp_x; }
-            mut y0: i32 = iy; if (y0 < (*st).vp_y) { y0 = (*st).vp_y; }
-            mut x1: i32 = ix + iw; if (x1 > ((*st).vp_x + (*st).vp_w)) { x1 = (*st).vp_x + (*st).vp_w; }
-            mut y1: i32 = iy + ih; if (y1 > ((*st).vp_y + (*st).vp_h)) { y1 = (*st).vp_y + (*st).vp_h; }
+            mut bx: i32 = 0; mut by: i32 = 0; mut bw: i32 = 0; mut bh: i32 = 0;
+            sp_canvas_state_active_bounds(st, bx, by, bw, bh);
+            mut x0: i32 = ix; if (x0 < bx) { x0 = bx; }
+            mut y0: i32 = iy; if (y0 < by) { y0 = by; }
+            mut x1: i32 = ix + iw; if (x1 > (bx + bw)) { x1 = bx + bw; }
+            mut y1: i32 = iy + ih; if (y1 > (by + bh)) { y1 = by + bh; }
 
             if (x0 < x1 && y0 < y1) {
                 if ((*cmd).blend_mode == sp_blend_additive()) {
@@ -311,6 +410,8 @@ fn sp_canvas_state_draw_tex_quad(st: *SpCanvasBackendState, cmd: *SpRenderTexQua
             rot = rot - sp_camera_effective_rot(cam);
         }
 
+        mut bx: i32 = 0; mut by: i32 = 0; mut bw: i32 = 0; mut bh: i32 = 0;
+        sp_canvas_state_active_bounds(st, bx, by, bw, bh);
         sp_sprite_blit_ex(
             c, tex,
             (*cmd).src_x, (*cmd).src_y, (*cmd).src_w, (*cmd).src_h,
@@ -318,7 +419,7 @@ fn sp_canvas_state_draw_tex_quad(st: *SpCanvasBackendState, cmd: *SpRenderTexQua
             (*cmd).pivot_x, (*cmd).pivot_y, rot,
             (*cmd).color, (*cmd).opacity,
             (*cmd).flip_x, (*cmd).flip_y, (*cmd).blend_mode,
-            (*st).vp_x, (*st).vp_y, (*st).vp_w, (*st).vp_h
+            bx, by, bw, bh
         );
     }
 }
@@ -424,6 +525,10 @@ class SpCanvasBackend implements SpRenderBackend {
     fn set_texture_manager(mgr: *SpTextureManager): void {
         unsafe { if ((this.state as i64) != (0 as i64)) { (*this.state).tex_mgr = mgr; } }
     }
+    fn set_render_target(rt: *SpRenderTarget): void { sp_canvas_state_set_render_target(this.state, rt); }
+    fn set_custom_shader(shader_id: i32): void      { }
+    fn push_clip_rect(rect: *SpRecti): void          { sp_canvas_state_push_clip(this.state, rect); }
+    fn pop_clip_rect(): void                         { sp_canvas_state_pop_clip(this.state); }
     fn draw_quad(cmd: *SpRenderQuadCmd): void        { sp_canvas_state_draw_quad(this.state, cmd); }
     fn draw_textured_quad(cmd: *SpRenderTexQuadCmd): void { sp_canvas_state_draw_tex_quad(this.state, cmd); }
     fn draw_line(cmd: *SpRenderLineCmd): void        { sp_canvas_state_draw_line(this.state, cmd); }

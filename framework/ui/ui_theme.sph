@@ -22,8 +22,15 @@ fn sp_ui_dropdown(): i32  { return 8; }
 fn sp_ui_scroll(): i32    { return 9; }
 fn sp_ui_tooltip(): i32   { return 10; }
 fn sp_ui_hbox(): i32      { return 11; }
-fn sp_ui_vbox(): i32      { return 12; }
-fn sp_ui_grid(): i32      { return 13; }
+fn sp_ui_vbox(): i32        { return 12; }
+fn sp_ui_grid(): i32        { return 13; }
+fn sp_ui_splitpane(): i32   { return 14; }
+fn sp_ui_tabbar(): i32      { return 15; }
+fn sp_ui_treeview(): i32    { return 16; }
+fn sp_ui_numeric(): i32     { return 17; }
+fn sp_ui_menubar(): i32     { return 18; }
+fn sp_ui_colorswatch(): i32 { return 19; }
+fn sp_ui_modal(): i32       { return 20; }
 
 // Anchors (9-point + stretch)
 fn sp_anchor_tl(): i32      { return 0; }

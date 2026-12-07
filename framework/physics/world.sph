@@ -25,7 +25,8 @@ fn sp_joint_none(): i32     { return -1; }
 fn sp_joint_distance(): i32 { return 0; }
 fn sp_joint_revolute(): i32 { return 1; }
 fn sp_joint_spring(): i32   { return 2; }
-fn sp_joint_fixed(): i32    { return 3; }
+fn sp_joint_fixed(): i32     { return 3; }
+fn sp_joint_prismatic(): i32 { return 4; }
 
 struct SpBodyId {
     index: i32,
@@ -110,6 +111,10 @@ struct SpRigidBody2D {
     mask_bits: i32,
     is_trigger: bool,
     fixed_rotation: bool,
+    is_sleeping: bool,
+    sleep_timer: f32,
+    allow_sleep: bool,
+    one_way_ny: f32,
 
     shape: SpShape2D,
     aabb: SpAABB,
@@ -133,6 +138,11 @@ struct SpJointSlot {
     damping: f32,
     ref_angle: f32,
     collide_connected: bool,
+    axis_x: f32,
+    axis_y: f32,
+    motor_speed: f32,
+    max_motor_force: f32,
+    enable_motor: bool,
 }
 
 struct SpContactPair {
@@ -381,6 +391,10 @@ fn sp_phys_create_body(w: *SpPhysicsWorld, desc: *SpRigidBodyDesc, shape: *SpSha
                 (*bp).mask_bits = (*desc).mask_bits;
                 (*bp).is_trigger = (*desc).is_trigger;
                 (*bp).fixed_rotation = (*desc).fixed_rotation;
+                (*bp).is_sleeping = false;
+                (*bp).sleep_timer = 0.0 as f32;
+                (*bp).allow_sleep = true;
+                (*bp).one_way_ny = 0.0 as f32;
 
                 sp_phys_body_sync_aabb(bp);
                 (*w).body_count = (*w).body_count + 1;
@@ -404,10 +418,52 @@ fn sp_phys_destroy_body(w: *SpPhysicsWorld, id: SpBodyId): bool {
     return true;
 }
 
+fn sp_phys_one_way_allows(ba: *SpRigidBody2D, bb: *SpRigidBody2D): bool {
+    let ow_t: f32 = -(0.5 as f32);
+    unsafe {
+        if ((*ba).one_way_ny < ow_t) {
+            if ((*bb).vel_y < ow_t) { return false; }
+            if ((*bb).y > (*ba).y) { return false; }
+        }
+        if ((*bb).one_way_ny < ow_t) {
+            if ((*ba).vel_y < ow_t) { return false; }
+            if ((*ba).y > (*bb).y) { return false; }
+        }
+    }
+    return true;
+}
+
+fn sp_phys_wake_body(bp: *SpRigidBody2D): void {
+    unsafe {
+        if ((bp as i64) == (0 as i64)) { return; }
+        (*bp).is_sleeping = false;
+        (*bp).sleep_timer = 0.0 as f32;
+    }
+}
+
+fn sp_phys_set_one_way(w: *SpPhysicsWorld, id: SpBodyId, one_way_ny: f32): void {
+    let bp: *SpRigidBody2D = sp_phys_get_body(w, id);
+    unsafe {
+        if ((bp as i64) == (0 as i64)) { return; }
+        (*bp).one_way_ny = one_way_ny;
+    }
+}
+
+fn sp_phys_set_allow_sleep(w: *SpPhysicsWorld, id: SpBodyId, allow: bool): void {
+    let bp: *SpRigidBody2D = sp_phys_get_body(w, id);
+    unsafe {
+        if ((bp as i64) == (0 as i64)) { return; }
+        (*bp).allow_sleep = allow;
+        if (!allow) { sp_phys_wake_body(bp); }
+    }
+}
+
 fn sp_phys_apply_force(w: *SpPhysicsWorld, id: SpBodyId, f: SpVec2): void {
     let bp: *SpRigidBody2D = sp_phys_get_body(w, id);
     unsafe {
-        if ((bp as i64) == (0 as i64) || (*bp).kind != sp_rb_dynamic()) { return; }
+        if ((bp as i64) == (0 as i64)) { return; }
+        if ((*bp).kind != sp_rb_dynamic()) { return; }
+        sp_phys_wake_body(bp);
         (*bp).force_x = (*bp).force_x + f.x;
         (*bp).force_y = (*bp).force_y + f.y;
     }
@@ -416,7 +472,9 @@ fn sp_phys_apply_force(w: *SpPhysicsWorld, id: SpBodyId, f: SpVec2): void {
 fn sp_phys_apply_impulse(w: *SpPhysicsWorld, id: SpBodyId, imp: SpVec2): void {
     let bp: *SpRigidBody2D = sp_phys_get_body(w, id);
     unsafe {
-        if ((bp as i64) == (0 as i64) || (*bp).kind != sp_rb_dynamic()) { return; }
+        if ((bp as i64) == (0 as i64)) { return; }
+        if ((*bp).kind != sp_rb_dynamic()) { return; }
+        sp_phys_wake_body(bp);
         (*bp).vel_x = (*bp).vel_x + imp.x * (*bp).inv_mass;
         (*bp).vel_y = (*bp).vel_y + imp.y * (*bp).inv_mass;
     }
@@ -425,7 +483,9 @@ fn sp_phys_apply_impulse(w: *SpPhysicsWorld, id: SpBodyId, imp: SpVec2): void {
 fn sp_phys_apply_torque(w: *SpPhysicsWorld, id: SpBodyId, torque: f32): void {
     let bp: *SpRigidBody2D = sp_phys_get_body(w, id);
     unsafe {
-        if ((bp as i64) == (0 as i64) || (*bp).kind != sp_rb_dynamic() || (*bp).fixed_rotation) { return; }
+        if ((bp as i64) == (0 as i64)) { return; }
+        if ((*bp).kind != sp_rb_dynamic() || (*bp).fixed_rotation) { return; }
+        sp_phys_wake_body(bp);
         (*bp).torque = (*bp).torque + torque;
     }
 }
@@ -433,7 +493,9 @@ fn sp_phys_apply_torque(w: *SpPhysicsWorld, id: SpBodyId, torque: f32): void {
 fn sp_phys_apply_angular_impulse(w: *SpPhysicsWorld, id: SpBodyId, impulse: f32): void {
     let bp: *SpRigidBody2D = sp_phys_get_body(w, id);
     unsafe {
-        if ((bp as i64) == (0 as i64) || (*bp).kind != sp_rb_dynamic() || (*bp).fixed_rotation) { return; }
+        if ((bp as i64) == (0 as i64)) { return; }
+        if ((*bp).kind != sp_rb_dynamic() || (*bp).fixed_rotation) { return; }
+        sp_phys_wake_body(bp);
         (*bp).angular_vel = (*bp).angular_vel + impulse * (*bp).inv_inertia;
     }
 }
@@ -724,6 +786,35 @@ fn sp_phys_solve_joints(w: *SpPhysicsWorld, dt: f32): void {
                                     (*bb).angular_vel = (*bb).angular_vel + iw * (*bb).inv_inertia;
                                 }
                             }
+                        } else if (k == sp_joint_prismatic()) {
+                            sp_phys_wake_body(ba);
+                            sp_phys_wake_body(bb);
+                            let alen: f32 = sp_sqrt((*jp).axis_x * (*jp).axis_x + (*jp).axis_y * (*jp).axis_y);
+                            mut ax: f32 = 1.0 as f32; mut ay: f32 = 0.0 as f32;
+                            if (alen > sp_epsilon()) { ax = (*jp).axis_x / alen; ay = (*jp).axis_y / alen; }
+                            let nx: f32 = -ay; let ny: f32 = ax;
+                            let rvx: f32 = (*bb).vel_x - (*ba).vel_x;
+                            let rvy: f32 = (*bb).vel_y - (*ba).vel_y;
+                            // Perpendicular axis constraint
+                            let perp_err: f32 = dx * nx + dy * ny;
+                            let perp_v: f32 = rvx * nx + rvy * ny;
+                            let bias: f32 = (0.3 as f32) * perp_err / sp_max_f32(dt, 0.0001 as f32);
+                            let imp_n: f32 = -(perp_v + bias) / inv_m_sum;
+                            (*ba).vel_x = (*ba).vel_x - nx * imp_n * inv_ma;
+                            (*ba).vel_y = (*ba).vel_y - ny * imp_n * inv_ma;
+                            (*bb).vel_x = (*bb).vel_x + nx * imp_n * inv_mb;
+                            (*bb).vel_y = (*bb).vel_y + ny * imp_n * inv_mb;
+                            // Optional axis motor
+                            if ((*jp).enable_motor) {
+                                let ax_v: f32 = rvx * ax + rvy * ay;
+                                let max_imp: f32 = (*jp).max_motor_force * dt;
+                                let raw_imp: f32 = ((*jp).motor_speed - ax_v) / inv_m_sum;
+                                let motor_imp: f32 = sp_clamp_f32(raw_imp, -max_imp, max_imp);
+                                (*ba).vel_x = (*ba).vel_x - ax * motor_imp * inv_ma;
+                                (*ba).vel_y = (*ba).vel_y - ay * motor_imp * inv_ma;
+                                (*bb).vel_x = (*bb).vel_x + ax * motor_imp * inv_mb;
+                                (*bb).vel_y = (*bb).vel_y + ay * motor_imp * inv_mb;
+                            }
                         }
                     }
                 }
@@ -744,7 +835,7 @@ fn sp_phys_step_single(w: *SpPhysicsWorld, dt: f32): void {
         while (i < (*w).body_cap) {
             let bp: *SpRigidBody2D = (((*w).bodies as i64) + ((i as i64) * bsz)) as *SpRigidBody2D;
             if ((*bp).used && (*bp).active) {
-                if ((*bp).kind == sp_rb_dynamic()) {
+                if ((*bp).kind == sp_rb_dynamic() && !(*bp).is_sleeping) {
                     let ax: f32 = (*bp).force_x * (*bp).inv_mass + (*w).gravity_x * (*bp).gravity_scale;
                     let ay: f32 = (*bp).force_y * (*bp).inv_mass + (*w).gravity_y * (*bp).gravity_scale;
                     (*bp).vel_x = (*bp).vel_x + ax * dt;
@@ -789,12 +880,20 @@ fn sp_phys_step_single(w: *SpPhysicsWorld, dt: f32): void {
                                     mut pb = SpBodyShapePair { shape: &((*bb).shape), x: (*bb).x, y: (*bb).y, rot: (*bb).rotation };
                                     mut man: SpContactManifold = sp_manifold_empty();
                                     if (sp_collide_pairs(&pa, &pb, &man)) {
-                                        let is_trig: bool = (*ba).is_trigger || (*bb).is_trigger;
-                                        if (iter == 0) {
-                                            sp_phys_record_pair(w, ba, bb, is_trig);
-                                        }
-                                        if (!is_trig) {
-                                            sp_phys_resolve_contact_vel(ba, bb, &man);
+                                        if (sp_phys_one_way_allows(ba, bb)) {
+                                            if ((*ba).is_sleeping && !(*bb).is_sleeping && ((*bb).vel_x * (*bb).vel_x + (*bb).vel_y * (*bb).vel_y) > (4.0 as f32)) {
+                                                sp_phys_wake_body(ba);
+                                            }
+                                            if ((*bb).is_sleeping && !(*ba).is_sleeping && ((*ba).vel_x * (*ba).vel_x + (*ba).vel_y * (*ba).vel_y) > (4.0 as f32)) {
+                                                sp_phys_wake_body(bb);
+                                            }
+                                            let is_trig: bool = (*ba).is_trigger || (*bb).is_trigger;
+                                            if (iter == 0) {
+                                                sp_phys_record_pair(w, ba, bb, is_trig);
+                                            }
+                                            if (!is_trig) {
+                                                sp_phys_resolve_contact_vel(ba, bb, &man);
+                                            }
                                         }
                                     }
                                 }
@@ -808,17 +907,31 @@ fn sp_phys_step_single(w: *SpPhysicsWorld, dt: f32): void {
             iter = iter + 1;
         }
 
-        // 3. Integrate velocities -> positions
+        // 3. Integrate velocities -> positions & evaluate island sleep
         i = 0;
         while (i < (*w).body_cap) {
             let bp: *SpRigidBody2D = (((*w).bodies as i64) + ((i as i64) * bsz)) as *SpRigidBody2D;
-            if ((*bp).used && (*bp).active && (*bp).kind != sp_rb_static()) {
+            if ((*bp).used && (*bp).active && (*bp).kind != sp_rb_static() && !(*bp).is_sleeping) {
                 (*bp).x = (*bp).x + (*bp).vel_x * dt;
                 (*bp).y = (*bp).y + (*bp).vel_y * dt;
                 if (!(*bp).fixed_rotation) {
                     (*bp).rotation = (*bp).rotation + (*bp).angular_vel * dt;
                 }
                 sp_phys_body_sync_aabb(bp);
+                if ((*bp).kind == sp_rb_dynamic() && (*bp).allow_sleep) {
+                    let spd2: f32 = ((*bp).vel_x * (*bp).vel_x) + ((*bp).vel_y * (*bp).vel_y);
+                    if (spd2 < (9.0 as f32) && sp_abs_f32((*bp).angular_vel) < (0.08 as f32)) {
+                        (*bp).sleep_timer = (*bp).sleep_timer + dt;
+                        if ((*bp).sleep_timer >= (0.5 as f32)) {
+                            (*bp).is_sleeping = true;
+                            (*bp).vel_x = 0.0 as f32;
+                            (*bp).vel_y = 0.0 as f32;
+                            (*bp).angular_vel = 0.0 as f32;
+                        }
+                    } else {
+                        (*bp).sleep_timer = 0.0 as f32;
+                    }
+                }
             }
             i = i + 1;
         }
@@ -843,7 +956,9 @@ fn sp_phys_step_single(w: *SpPhysicsWorld, dt: f32): void {
                                     mut pb = SpBodyShapePair { shape: &((*bb).shape), x: (*bb).x, y: (*bb).y, rot: (*bb).rotation };
                                     mut man: SpContactManifold = sp_manifold_empty();
                                     if (sp_collide_pairs(&pa, &pb, &man)) {
-                                        sp_phys_correct_position(ba, bb, &man);
+                                        if (sp_phys_one_way_allows(ba, bb)) {
+                                            sp_phys_correct_position(ba, bb, &man);
+                                        }
                                     }
                                 }
                             }

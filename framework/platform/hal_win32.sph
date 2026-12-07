@@ -1,0 +1,549 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework v2.0.0 - Win32 Primary HAL Implementation
+// Encapsulates all Win32 / WGL / WinMM / Kernel32 / User32 calls.
+// ============================================================================
+
+import "../core/runtime_ffi.sph";
+import "../math/vec.sph";
+import "../math/geom.sph";
+import "win32_ffi.sph";
+import "hal_types.sph";
+
+// --- Timing & System ---
+
+fn sp_hal_ticks_now(): i64 {
+    mut now: i64 = 0 as i64;
+    unsafe { QueryPerformanceCounter(&now); }
+    return now;
+}
+
+fn sp_hal_ticks_freq(): i64 {
+    mut freq: i64 = 1 as i64;
+    unsafe { QueryPerformanceFrequency(&freq); }
+    if (freq <= (0 as i64)) { return 1 as i64; }
+    return freq;
+}
+
+fn sp_hal_sleep_ms(ms: i32): void {
+    if (ms > 0) { Sleep(ms); }
+}
+
+fn sp_hal_timer_begin_high_res(): void {
+    timeBeginPeriod(1);
+}
+
+fn sp_hal_timer_end_high_res(): void {
+    timeEndPeriod(1);
+}
+
+fn sp_hal_sleep_precise_us(micros: i64): void {
+    if (micros <= (0 as i64)) { return; }
+    let freq: i64 = sp_hal_ticks_freq();
+    let target_ticks: i64 = sp_hal_ticks_now() + (micros * freq) / (1000000 as i64);
+    let coarse_ms: i64 = (micros - (1500 as i64)) / (1000 as i64);
+    if (coarse_ms >= (1 as i64)) {
+        Sleep(coarse_ms as i32);
+    }
+    while (sp_hal_ticks_now() < target_ticks) {
+        // Hybrid spin for sub-millisecond frame pacing accuracy
+    }
+}
+
+fn sp_hal_cpu_logical_cores(): i32 {
+    unsafe {
+        // SYSTEM_INFO is 48 bytes; dwNumberOfProcessors is at offset 32 (i32 index 8)
+        mut si: [i32; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        GetSystemInfo((&si[0]) as *void);
+        let cores: i32 = si[8];
+        if (cores < 1) { return 1; }
+        return cores;
+    }
+}
+
+fn sp_hal_console_attach(): void {
+    AttachConsole(-1);
+}
+
+fn sp_hal_crash_install(handler_fn: *void): void {
+    unsafe {
+        if ((handler_fn as i64) != (0 as i64)) {
+            SetUnhandledExceptionFilter(handler_fn);
+        } else {
+            sph_install_crash_handler();
+        }
+    }
+}
+
+// --- Threading, Mutexes, Condition Variables & Atomics ---
+
+fn sp_hal_thread_spawn(fn_ptr: *u8, arg: *u8): SpHalThread {
+    unsafe {
+        let h: *u8 = sph_thread_spawn(fn_ptr, arg);
+        return SpHalThread { handle: h as *void };
+    }
+}
+
+fn sp_hal_thread_join(t: SpHalThread): void {
+    unsafe {
+        if ((t.handle as i64) != (0 as i64)) {
+            sph_thread_join(t.handle as *u8);
+        }
+    }
+}
+
+fn sp_hal_mutex_create(): SpHalMutex {
+    unsafe {
+        return SpHalMutex { handle: sph_mutex_create() as *void };
+    }
+}
+
+fn sp_hal_mutex_destroy(&m: SpHalMutex): void {
+    unsafe {
+        if ((m.handle as i64) != (0 as i64)) {
+            sph_mutex_destroy(m.handle as *u8);
+            m.handle = 0 as *void;
+        }
+    }
+}
+
+fn sp_hal_mutex_lock(m: SpHalMutex): void {
+    unsafe {
+        if ((m.handle as i64) != (0 as i64)) {
+            sph_mutex_lock(m.handle as *u8);
+        }
+    }
+}
+
+fn sp_hal_mutex_unlock(m: SpHalMutex): void {
+    unsafe {
+        if ((m.handle as i64) != (0 as i64)) {
+            sph_mutex_unlock(m.handle as *u8);
+        }
+    }
+}
+
+fn sp_hal_condvar_create(): SpHalCondVar {
+    unsafe {
+        let cs: *void = sph_alloc(40 as i64);
+        let cv: *void = sph_alloc(8 as i64);
+        memset(cs, 0, 40 as i64);
+        memset(cv, 0, 8 as i64);
+        InitializeCriticalSection(cs);
+        InitializeConditionVariable(cv);
+        return SpHalCondVar { cs: cs, cv: cv };
+    }
+}
+
+fn sp_hal_condvar_destroy(&cond: SpHalCondVar): void {
+    unsafe {
+        if ((cond.cs as i64) != (0 as i64)) {
+            DeleteCriticalSection(cond.cs);
+            sph_free(cond.cs);
+            cond.cs = 0 as *void;
+        }
+        if ((cond.cv as i64) != (0 as i64)) {
+            sph_free(cond.cv);
+            cond.cv = 0 as *void;
+        }
+    }
+}
+
+fn sp_hal_condvar_lock(cond: SpHalCondVar): void {
+    unsafe {
+        if ((cond.cs as i64) != (0 as i64)) { EnterCriticalSection(cond.cs); }
+    }
+}
+
+fn sp_hal_condvar_unlock(cond: SpHalCondVar): void {
+    unsafe {
+        if ((cond.cs as i64) != (0 as i64)) { LeaveCriticalSection(cond.cs); }
+    }
+}
+
+fn sp_hal_condvar_wait(cond: SpHalCondVar, timeout_ms: i32): bool {
+    unsafe {
+        if ((cond.cs as i64) == (0 as i64) || (cond.cv as i64) == (0 as i64)) { return false; }
+        mut ms: i32 = timeout_ms;
+        if (ms < 0) { ms = -1; } // INFINITE
+        return SleepConditionVariableCS(cond.cv, cond.cs, ms) != 0;
+    }
+}
+
+fn sp_hal_condvar_signal(cond: SpHalCondVar): void {
+    unsafe {
+        if ((cond.cv as i64) != (0 as i64)) { WakeConditionVariable(cond.cv); }
+    }
+}
+
+fn sp_hal_condvar_broadcast(cond: SpHalCondVar): void {
+    unsafe {
+        if ((cond.cv as i64) != (0 as i64)) { WakeAllConditionVariable(cond.cv); }
+    }
+}
+
+fn sp_hal_atomic_create(init_val: i32): SpHalAtomicI32 {
+    return SpHalAtomicI32 { val: init_val, mtx: sp_hal_mutex_create() };
+}
+
+fn sp_hal_atomic_destroy(&a: SpHalAtomicI32): void {
+    sp_hal_mutex_destroy(a.mtx);
+}
+
+fn sp_hal_atomic_add(a: *SpHalAtomicI32, val: i32): i32 {
+    unsafe {
+        sp_hal_mutex_lock((*a).mtx);
+        let prev: i32 = (*a).val;
+        (*a).val = prev + val;
+        sp_hal_mutex_unlock((*a).mtx);
+        return prev;
+    }
+}
+
+fn sp_hal_atomic_load(a: *SpHalAtomicI32): i32 {
+    unsafe {
+        sp_hal_mutex_lock((*a).mtx);
+        let v: i32 = (*a).val;
+        sp_hal_mutex_unlock((*a).mtx);
+        return v;
+    }
+}
+
+fn sp_hal_atomic_store(a: *SpHalAtomicI32, val: i32): void {
+    unsafe {
+        sp_hal_mutex_lock((*a).mtx);
+        (*a).val = val;
+        sp_hal_mutex_unlock((*a).mtx);
+    }
+}
+
+// --- Executable Memory (JIT / Native ABI Forwarders) ---
+
+fn sp_hal_exec_alloc(bytes: i64): *void {
+    unsafe { return VirtualAlloc(0 as *void, bytes, 12288, 4); }
+}
+
+fn sp_hal_exec_protect(ptr: *void, bytes: i64): bool {
+    unsafe {
+        mut old_p: i32 = 0;
+        return VirtualProtect(ptr, bytes, 32, &old_p) != 0;
+    }
+}
+
+fn sp_hal_exec_free(ptr: *void): void {
+    unsafe {
+        if ((ptr as i64) != (0 as i64)) {
+            VirtualFree(ptr, 0 as i64, 32768);
+        }
+    }
+}
+
+// --- Filesystem, Directory Listing & Process Spawn ---
+
+fn sp_hal_file_mtime(path: string): i64 {
+    unsafe {
+        mut info: [i32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        if (GetFileAttributesExA(path, 0, (&info[0]) as *void) == 0) {
+            return 0 as i64;
+        }
+        let lo: i64 = (info[5] as i64) & (4294967295 as i64);
+        let hi: i64 = (info[6] as i64) & (4294967295 as i64);
+        return (hi << 32) | lo;
+    }
+}
+
+fn sp_hal_atomic_replace_file(tmp_path: string, dst_path: string): bool {
+    // MOVEFILE_REPLACE_EXISTING (1) | MOVEFILE_WRITE_THROUGH (8) = 9
+    return MoveFileExA(tmp_path, dst_path, 9) != 0;
+}
+
+fn sp_hal_make_dir(path: string): bool {
+    unsafe { return CreateDirectoryA(path, 0 as *void) != 0; }
+}
+
+fn sp_hal_dir_list(dir_pattern: string, out_entries: *SpHalDirEntry, max_entries: i32): i32 {
+    unsafe {
+        if ((out_entries as i64) == (0 as i64) || max_entries <= 0) { return 0; }
+        // WIN32_FIND_DATAA = 320 bytes
+        let wfd: *void = sph_alloc(320 as i64);
+        memset(wfd, 0, 320 as i64);
+        let h: *void = FindFirstFileA(dir_pattern, wfd);
+        if ((h as i64) == (-1 as i64) || (h as i64) == (0 as i64)) {
+            sph_free(wfd);
+            return 0;
+        }
+
+        let esz: i64 = sizeof(SpHalDirEntry) as i64;
+        mut count: i32 = 0;
+        mut has_more: bool = true;
+        while (has_more && count < max_entries) {
+            // cFileName at offset 44; skip "." and ".."
+            let c0: i32 = sp_byte_get(wfd, 44 as i64);
+            let c1: i32 = sp_byte_get(wfd, 45 as i64);
+            let c2: i32 = sp_byte_get(wfd, 46 as i64);
+            let is_dot: bool = (c0 == 46 && c1 == 0) || (c0 == 46 && c1 == 46 && c2 == 0);
+            if (!is_dot) {
+                let dst: *SpHalDirEntry = ((out_entries as i64) + ((count as i64) * esz)) as *SpHalDirEntry;
+                let attrs: i32 = *(wfd as *i32);
+                (*dst).is_dir = (attrs & 16) != 0;
+                let sz_hi: i64 = (*(((wfd as i64) + (28 as i64)) as *i32) as i64) & (4294967295 as i64);
+                let sz_lo: i64 = (*(((wfd as i64) + (32 as i64)) as *i32) as i64) & (4294967295 as i64);
+                (*dst).size = (sz_hi << 32) | sz_lo;
+
+                mut n: i32 = 0;
+                while (n < 127) {
+                    let ch: i32 = sp_byte_get(wfd, (44 + n) as i64);
+                    (*dst).name[n] = (ch & 255) as u8;
+                    if (ch == 0) { break; }
+                    n = n + 1;
+                }
+                (*dst).name[127] = 0 as u8;
+                (*dst).name_len = n;
+                count = count + 1;
+            }
+            has_more = FindNextFileA(h, wfd) != 0;
+        }
+        FindClose(h);
+        sph_free(wfd);
+        return count;
+    }
+}
+
+fn sp_hal_spawn_process(cmd: string, out_exit_code: *i32): bool {
+    unsafe {
+        let clen: i64 = sph_string_len(cmd);
+        let cmd_buf: *u8 = sph_alloc(clen + (4 as i64)) as *u8;
+        mut i: i64 = 0 as i64;
+        while (i < clen) {
+            sp_byte_set(cmd_buf as *void, i, sph_string_char_at(cmd, i));
+            i = i + (1 as i64);
+        }
+        sp_byte_set(cmd_buf as *void, clen, 0);
+
+        // STARTUPINFOA = 104 bytes, PROCESS_INFORMATION = 24 bytes
+        let si: *void = sph_alloc(104 as i64);
+        let pi: *void = sph_alloc(24 as i64);
+        memset(si, 0, 104 as i64);
+        memset(pi, 0, 24 as i64);
+        *(si as *i32) = 104;
+
+        // CREATE_NO_WINDOW = 0x08000000 (134217728)
+        let ok: i32 = CreateProcessA(
+            0 as *void, cmd_buf,
+            0 as *void, 0 as *void, 0, 134217728,
+            0 as *void, 0 as *void, si, pi
+        );
+        sph_free(cmd_buf as *void);
+        sph_free(si);
+
+        if (ok == 0) {
+            sph_free(pi);
+            return false;
+        }
+        let h_proc: *void = *((pi as i64) as *i64) as *void;
+        let h_thread: *void = (*(((pi as i64) + (8 as i64)) as *i64)) as *void;
+        WaitForSingleObject(h_proc, -1);
+        mut code: i32 = 0;
+        GetExitCodeProcess(h_proc, &code);
+        if ((out_exit_code as i64) != (0 as i64)) {
+            *out_exit_code = code;
+        }
+        CloseHandle(h_thread);
+        CloseHandle(h_proc);
+        sph_free(pi);
+        return true;
+    }
+}
+
+// --- Clipboard, Cursor & Raw Input ---
+
+fn sp_hal_clipboard_get(out_buf: *void, max_len: i32): i32 {
+    unsafe {
+        if ((out_buf as i64) == (0 as i64) || max_len <= 1) { return 0; }
+        if (OpenClipboard(0 as *void) == 0) { return 0; }
+        let h: *void = GetClipboardData(1); // CF_TEXT = 1
+        mut copied: i32 = 0;
+        if ((h as i64) != (0 as i64)) {
+            let p: *void = GlobalLock(h);
+            if ((p as i64) != (0 as i64)) {
+                while (copied < (max_len - 1)) {
+                    let ch: i32 = sp_byte_get(p, copied as i64);
+                    if (ch == 0) { break; }
+                    sp_byte_set(out_buf, copied as i64, ch);
+                    copied = copied + 1;
+                }
+                GlobalUnlock(h);
+            }
+        }
+        sp_byte_set(out_buf, copied as i64, 0);
+        CloseClipboard();
+        return copied;
+    }
+}
+
+fn sp_hal_clipboard_set(text: string): bool {
+    unsafe {
+        if (OpenClipboard(0 as *void) == 0) { return false; }
+        EmptyClipboard();
+        let n: i64 = sph_string_len(text);
+        let hmem: *void = GlobalAlloc(2, n + (1 as i64)); // GMEM_MOVEABLE = 2
+        if ((hmem as i64) == (0 as i64)) {
+            CloseClipboard();
+            return false;
+        }
+        let p: *void = GlobalLock(hmem);
+        if ((p as i64) != (0 as i64)) {
+            mut i: i64 = 0 as i64;
+            while (i < n) {
+                sp_byte_set(p, i, sph_string_char_at(text, i));
+                i = i + (1 as i64);
+            }
+            sp_byte_set(p, n, 0);
+            GlobalUnlock(hmem);
+        }
+        SetClipboardData(1, hmem);
+        CloseClipboard();
+        return true;
+    }
+}
+
+fn sp_hal_set_cursor(kind: SpHalCursorKind): void {
+    unsafe {
+        mut cid: i64 = 32512 as i64; // IDC_ARROW
+        if (kind == SpHalCursorKind::Hand)           { cid = 32649 as i64; }
+        else if (kind == SpHalCursorKind::Crosshair) { cid = 32515 as i64; }
+        else if (kind == SpHalCursorKind::ResizeEW)  { cid = 32644 as i64; }
+        else if (kind == SpHalCursorKind::ResizeNS)  { cid = 32645 as i64; }
+        else if (kind == SpHalCursorKind::TextIBeam) { cid = 32513 as i64; }
+        let hc: *void = LoadCursorA(0 as *void, cid as *void);
+        if ((hc as i64) != (0 as i64)) { SetCursor(hc); }
+    }
+}
+
+fn sp_hal_key_is_down(vk: i32): bool {
+    return (GetAsyncKeyState(vk) & 32768) != 0;
+}
+
+fn sp_hal_cursor_pos(out_pt: *SpVec2i): bool {
+    return GetCursorPos(out_pt) != 0;
+}
+
+fn sp_hal_screen_to_client(hwnd: *void, pt: *SpVec2i): bool {
+    return ScreenToClient(hwnd, pt) != 0;
+}
+
+fn sp_hal_client_rect(hwnd: *void, out_rect: *SpRecti): bool {
+    return GetClientRect(hwnd, out_rect) != 0;
+}
+
+fn sp_hal_gamepad_poll_raw(pad_idx: i32, out_raw: *SpHalGamepadRaw): bool {
+    unsafe {
+        if ((out_raw as i64) == (0 as i64) || pad_idx < 0 || pad_idx >= 4) { return false; }
+        mut jix: [i32; 13] = [52, 255, 32767, 32767, 32767, 32767, 32767, 32767, 0, 0, 0, 0, 0];
+        let res: i32 = joyGetPosEx(pad_idx, (&jix[0]) as *void);
+        if (res != 0) {
+            (*out_raw).connected = false;
+            (*out_raw).buttons = 0;
+            return false;
+        }
+        (*out_raw).connected = true;
+        (*out_raw).x = jix[2];
+        (*out_raw).y = jix[3];
+        (*out_raw).z = jix[4];
+        (*out_raw).rx = jix[5];
+        (*out_raw).ry = jix[6];
+        (*out_raw).buttons = jix[8];
+        return true;
+    }
+}
+
+// --- Window, DIB Canvas & OpenGL HAL Wrappers ---
+
+fn sp_hal_win_create(title: string, width: i32, height: i32): *void {
+    return sph_gui_window_create(title, width, height);
+}
+fn sp_hal_win_show(hwnd: *void, show: i32): void { sph_gui_window_show(hwnd, show); }
+fn sp_hal_win_set_title(hwnd: *void, title: string): void { sph_gui_window_set_title(hwnd, title); }
+fn sp_hal_win_get_size(hwnd: *void, out_w: *i32, out_h: *i32): void { sph_gui_window_get_size(hwnd, out_w, out_h); }
+fn sp_hal_win_set_size(hwnd: *void, w: i32, h: i32): void { sph_gui_window_set_size(hwnd, w, h); }
+fn sp_hal_win_close(hwnd: *void): void { sph_gui_window_close(hwnd); }
+fn sp_hal_win_is_open(hwnd: *void): bool { return sph_gui_window_is_open(hwnd) != 0; }
+fn sp_hal_win_toggle_fullscreen(hwnd: *void): void { sph_gui_window_toggle_fullscreen(hwnd); }
+fn sp_hal_win_pump(): bool { return sph_gui_pump_events() != 0; }
+fn sp_hal_win_messagebox(parent: *void, text: string, title: string, utype: i32): i32 {
+    return sph_gui_messagebox(parent, text, title, utype);
+}
+
+fn sp_hal_canvas_create(hwnd: *void, w: i32, h: i32): *void { return sph_canvas_create(hwnd, w, h); }
+fn sp_hal_canvas_destroy(c: *void): void { sph_canvas_destroy(c); }
+fn sp_hal_canvas_pixels(c: *void): *i32 { return sph_canvas_get_pixels(c); }
+fn sp_hal_canvas_present(c: *void): void { sph_canvas_present(c); }
+fn sp_hal_canvas_map_mouse(c: *void, cx: i32, cy: i32, ox: *i32, oy: *i32): void {
+    sph_canvas_map_mouse(c, cx, cy, ox, oy);
+}
+
+fn sp_hal_gl_create(hwnd: *void): *void { return sph_gl_context_create(hwnd); }
+fn sp_hal_gl_swap(hwnd: *void): void { sph_gl_swap_buffers(hwnd); }
+fn sp_hal_gl_make_current(hwnd: *void, ctx: *void): void { sph_gl_make_current(hwnd, ctx); }
+fn sp_hal_gl_get_proc(name: string): *void {
+    unsafe {
+        let p: *void = wglGetProcAddress(name);
+        let addr: i64 = p as i64;
+        if (addr == (0 as i64) || addr == (1 as i64) || addr == (2 as i64) || addr == (3 as i64) || addr == (-1 as i64)) {
+            let ogl: *void = GetModuleHandleA("opengl32.dll");
+            if ((ogl as i64) != (0 as i64)) {
+                return GetProcAddress(ogl, name);
+            }
+            return 0 as *void;
+        }
+        return p;
+    }
+}
+fn sp_hal_gl_clear_color(r: f32, g: f32, b: f32, a: f32): void { glClearColor(r, g, b, a); }
+fn sp_hal_gl_clear(mask: i32): void { glClear(mask); }
+fn sp_hal_gl_viewport(x: i32, y: i32, w: i32, h: i32): void { glViewport(x, y, w, h); }
+fn sp_hal_gl_scissor(x: i32, y: i32, w: i32, h: i32): void { glScissor(x, y, w, h); }
+fn sp_hal_gl_matrix_mode(mode: i32): void { glMatrixMode(mode); }
+fn sp_hal_gl_load_identity(): void { glLoadIdentity(); }
+fn sp_hal_gl_ortho(l: f64, r: f64, b: f64, t: f64, n: f64, f: f64): void { glOrtho(l, r, b, t, n, f); }
+fn sp_hal_gl_begin(mode: i32): void { glBegin(mode); }
+fn sp_hal_gl_end(): void { glEnd(); }
+fn sp_hal_gl_vertex2f(x: f32, y: f32): void { glVertex2f(x, y); }
+fn sp_hal_gl_color4f(r: f32, g: f32, b: f32, a: f32): void { glColor4f(r, g, b, a); }
+fn sp_hal_gl_enable(cap: i32): void { glEnable(cap); }
+fn sp_hal_gl_disable(cap: i32): void { glDisable(cap); }
+fn sp_hal_gl_blend_func(sf: i32, df: i32): void { glBlendFunc(sf, df); }
+fn sp_hal_gl_gen_textures(n: i32, texs: *i32): void { glGenTextures(n, texs); }
+fn sp_hal_gl_delete_textures(n: i32, texs: *i32): void { glDeleteTextures(n, texs); }
+fn sp_hal_gl_bind_texture(target: i32, tex: i32): void { glBindTexture(target, tex); }
+fn sp_hal_gl_tex_param_i(target: i32, pname: i32, param: i32): void { glTexParameteri(target, pname, param); }
+fn sp_hal_gl_tex_image_2d(target: i32, lvl: i32, ifmt: i32, w: i32, h: i32, brd: i32, fmt: i32, typ: i32, pix: *void): void {
+    glTexImage2D(target, lvl, ifmt, w, h, brd, fmt, typ, pix);
+}
+fn sp_hal_gl_tex_sub_image_2d(target: i32, lvl: i32, xo: i32, yo: i32, w: i32, h: i32, fmt: i32, typ: i32, pix: *void): void {
+    glTexSubImage2D(target, lvl, xo, yo, w, h, fmt, typ, pix);
+}
+fn sp_hal_gl_pixel_store_i(pname: i32, param: i32): void { glPixelStorei(pname, param); }
+fn sp_hal_gl_enable_client_state(arr: i32): void { glEnableClientState(arr); }
+fn sp_hal_gl_disable_client_state(arr: i32): void { glDisableClientState(arr); }
+fn sp_hal_gl_vertex_ptr(sz: i32, typ: i32, stride: i32, ptr: *void): void { glVertexPointer(sz, typ, stride, ptr); }
+fn sp_hal_gl_texcoord_ptr(sz: i32, typ: i32, stride: i32, ptr: *void): void { glTexCoordPointer(sz, typ, stride, ptr); }
+fn sp_hal_gl_color_ptr(sz: i32, typ: i32, stride: i32, ptr: *void): void { glColorPointer(sz, typ, stride, ptr); }
+fn sp_hal_gl_draw_arrays(mode: i32, first: i32, count: i32): void { glDrawArrays(mode, first, count); }
+fn sp_hal_gl_get_error(): i32 { return glGetError(); }
+fn sp_hal_gl_get_int(pname: i32, data: *i32): void { glGetIntegerv(pname, data); }
+fn sp_hal_gl_get_string(name: i32): *u8 { return glGetString(name); }
+fn sp_hal_gl_flush(): void { glFlush(); }
+fn sp_hal_gl_finish(): void { glFinish(); }
+
+// --- Audio Device Output HAL (WinMM WaveOut) ---
+
+fn sp_hal_audio_open(phwo: *void, pwfx: *void): i32 {
+    unsafe { return waveOutOpen(phwo, -1, pwfx, 0 as *void, 0 as *void, 0); }
+}
+fn sp_hal_audio_prepare(hwo: *void, hdr: *void, sz: i32): i32 { return waveOutPrepareHeader(hwo, hdr, sz); }
+fn sp_hal_audio_unprepare(hwo: *void, hdr: *void, sz: i32): i32 { return waveOutUnprepareHeader(hwo, hdr, sz); }
+fn sp_hal_audio_write(hwo: *void, hdr: *void, sz: i32): i32 { return waveOutWrite(hwo, hdr, sz); }
+fn sp_hal_audio_reset(hwo: *void): i32 { return waveOutReset(hwo); }
+fn sp_hal_audio_close(hwo: *void): i32 { return waveOutClose(hwo); }

@@ -16,9 +16,20 @@ extern "C" fn sph_mem_reset_stats(): void;
 extern "C" fn sph_mem_dump_leaks(): void;
 extern "C" fn sph_mem_validate_ptr(ptr: *void): i32;
 
-// Runtime Panic & Exit
+// Runtime Panic, Crash & Exit
 extern "C" fn sph_panic(msg: string): void;
 extern "C" fn sph_process_exit(code: i32): void;
+extern "C" fn sph_install_crash_handler(): void;
+extern "C" fn sph_random_u32(): i32;
+
+// Native Cross-Platform Threading & Mutexes (libsph_runtime)
+extern "C" fn sph_thread_spawn(fn_ptr: *u8, arg: *u8): *u8;
+extern "C" fn sph_thread_join(handle: *u8): void;
+extern "C" fn sph_thread_sleep_ms(ms: i32): void;
+extern "C" fn sph_mutex_create(): *u8;
+extern "C" fn sph_mutex_lock(mutex: *u8): void;
+extern "C" fn sph_mutex_unlock(mutex: *u8): void;
+extern "C" fn sph_mutex_destroy(mutex: *u8): void;
 
 // Strings (read-only zero-alloc queries + slice/file helpers)
 extern "C" fn sph_string_len(s: string): i64;

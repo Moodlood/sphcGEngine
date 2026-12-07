@@ -1,70 +1,118 @@
 <?php
 
 // ============================================================================
-// SantientPHP Game Studio - Executable Entry Point (studio.exe) (v0.6.0)
+// SantientPHP Game Studio v2.0.0 - Desktop Application Entry
+// Runs inside unified SpEngineContext (Hardware GL 3.3+ with SoftwareCanvas
+// fallback), live resize handling, mouse/wheel/keyboard UI + viewport picking.
 // ============================================================================
 
-import "../framework/platform/window.sph";
-import "../framework/platform/time.sph";
-import "../framework/platform/input_raw.sph";
-import "../framework/gfx/canvas_backend.sph";
+import "../framework/framework.sph";
 import "studio_app.sph";
 
-fn main(): i32 {
-    let w: i32 = 1280;
-    let h: i32 = 720;
-    mut win: SpWindow = sp_window_create("SantientPHP Game Studio v1.0.0", w, h, false);
-    if (!sp_window_is_valid(win)) { return 1; }
+class StudioDesktopApp implements SpGameApp {
+    studio: *SpStudioApp;
+    nav: SpNavGrid;
+    prev_lmb: bool;
 
-    mut cvs: SpCanvas = sp_canvas_create(win.hwnd, w, h);
-    mut tmgr: SpTextureManager = sp_tex_mgr_create(32);
-    mut backend = new SpCanvasBackend();
-    backend.state = sp_canvas_state_create(&cvs, &tmgr, w, h);
-
-    let app: *SpStudioApp = sp_studio_app_create(w as f32, h as f32);
-    mut ecs: SpEcsWorld = sp_ecs_create(64);
-    mut pw: SpPhysicsWorld = sp_phys_world_create(0.0 as f32, 0.0 as f32, 64);
-    mut nav: SpNavGrid = sp_nav_grid_create(16, 12, 32.0 as f32);
-
-    mut clk: SpClock = sp_clock_create();
-    mut inp: SpRawInput = sp_raw_input_create();
-    mut prev_down: bool = false;
-
-    while (sp_window_pump(win)) {
-        let dt: f32 = sp_clock_tick(clk, 0.1 as f32);
-        sp_raw_input_poll(inp, win, cvs.handle);
-
-        let cur_down: bool = sp_raw_is_down(inp, sp_key_lbutton());
-        mut ms = SpUiMouseState {
-            x: inp.mouse_x as f32,
-            y: inp.mouse_y as f32,
-            down: cur_down,
-            prev_down: prev_down,
-            wheel_dy: 0.0 as f32,
-            dt: dt,
-        };
+    fn on_init(ctx: *SpEngineContext): Result<bool, SpError> {
         unsafe {
-            sp_ui_process_mouse((*app).ui, &ms);
-            sp_ui_update_tweens((*app).ui, dt);
+            let ww: f32 = (*ctx).config.window_width as f32;
+            let wh: f32 = (*ctx).config.window_height as f32;
+            this.studio = sp_studio_app_create(ww, wh);
+            this.nav = sp_nav_grid_create(16, 12, 32.0 as f32);
+            this.prev_lmb = false;
+            sp_ab_scan_dir((*this.studio).assets, "assets/", "assets/*");
         }
-        sp_studio_app_handle_input(app);
-        sp_studio_app_update(app, dt);
-        prev_down = cur_down;
-
-        backend.begin_frame(-14802904);
-        sp_studio_app_render(app, backend, &pw, &nav);
-        backend.end_frame();
-
-        sp_sleep_ms(16);
+        return Ok(true);
     }
 
-    sp_nav_grid_destroy(nav);
-    sp_phys_world_destroy(pw);
-    sp_ecs_destroy(ecs);
-    sp_studio_app_destroy(app);
-    sp_canvas_state_destroy(backend.state);
-    sp_tex_mgr_destroy(tmgr);
-    sp_canvas_destroy(cvs);
-    sp_window_close(win);
-    return 0;
+    fn on_fixed_update(ctx: *SpEngineContext, fixed_dt: f32): void {
+        unsafe {
+            if ((this.studio as i64) != (0 as i64)) {
+                sp_studio_app_update(this.studio, fixed_dt);
+            }
+        }
+    }
+
+    fn on_update(ctx: *SpEngineContext, dt: f32): void {
+        unsafe {
+            if ((this.studio as i64) == (0 as i64)) { return; }
+            if ((*ctx).window.was_resized) {
+                let nw: f32 = (*ctx).window.width as f32;
+                let nh: f32 = (*ctx).window.height as f32;
+                sp_ui_set_screen_size((*this.studio).ui, nw, nh);
+                (*this.studio).vp_w = sp_max_f32(200.0 as f32, nw - (488.0 as f32));
+                (*this.studio).vp_h = sp_max_f32(160.0 as f32, nh - (184.0 as f32));
+                sp_ui_layout_solve((*this.studio).ui);
+            }
+
+            let lmb: bool = sp_raw_is_down((*ctx).input, 1);
+            let rmb: bool = sp_raw_is_down((*ctx).input, 2);
+            mut ms = SpUiMouseState {
+                x: (*ctx).input.mouse_x as f32,
+                y: (*ctx).input.mouse_y as f32,
+                down: lmb,
+                prev_down: this.prev_lmb,
+                wheel_dy: (*ctx).input.wheel_dy,
+                dt: dt,
+            };
+            sp_ui_process_mouse((*this.studio).ui, &ms);
+            sp_ui_process_keyboard((*this.studio).ui, &((*ctx).input));
+            sp_studio_app_handle_input(this.studio);
+            sp_studio_app_handle_viewport(this.studio, ms.x, ms.y, lmb, this.prev_lmb, rmb, (*ctx).input.wheel_dy);
+
+            // Global shortcuts: F5 Play/Stop, Ctrl+S Save, Ctrl+Z Undo, Ctrl+Y Redo
+            if (sp_raw_just_pressed((*ctx).input, 116)) { // VK_F5
+                let ecs_ptr: *SpEcsWorld = &((*(*this.studio).world_rt).ecs);
+                if ((*(*this.studio).play).mode == sp_play_edit()) {
+                    sp_studio_play_enter((*this.studio).play, ecs_ptr);
+                } else {
+                    sp_studio_play_exit((*this.studio).play, ecs_ptr);
+                }
+            }
+            if (sp_raw_is_down((*ctx).input, 17) && sp_raw_just_pressed((*ctx).input, 83)) { // Ctrl+S
+                sp_studio_save_scene(&((*(*this.studio).world_rt).ecs), "StudioScene", "studio_scene.spscene");
+            }
+            if (sp_raw_is_down((*ctx).input, 17) && sp_raw_just_pressed((*ctx).input, 90)) { // Ctrl+Z
+                sp_cmd_undo((*(*this.studio).editor).cmd_stack, &((*(*this.studio).world_rt).ecs), 0 as *SpTilemap);
+            }
+            if (sp_raw_is_down((*ctx).input, 17) && sp_raw_just_pressed((*ctx).input, 89)) { // Ctrl+Y
+                sp_cmd_redo((*(*this.studio).editor).cmd_stack, &((*(*this.studio).world_rt).ecs), 0 as *SpTilemap);
+            }
+            this.prev_lmb = lmb;
+        }
+    }
+
+    fn on_render(ctx: *SpEngineContext, alpha: f32): void {
+        unsafe {
+            if ((this.studio as i64) == (0 as i64)) { return; }
+            (*ctx).renderer.begin_frame(-14802904);
+            let pw: *SpPhysicsWorld = &((*(*this.studio).world_rt).phys);
+            sp_studio_app_render(this.studio, (*ctx).renderer, pw, &(this.nav));
+            (*ctx).renderer.end_frame();
+        }
+    }
+
+    fn on_shutdown(ctx: *SpEngineContext): void {
+        unsafe {
+            if ((this.studio as i64) != (0 as i64)) {
+                sp_studio_app_destroy(this.studio);
+                this.studio = 0 as *SpStudioApp;
+            }
+            sp_nav_grid_destroy(this.nav);
+        }
+    }
+}
+
+fn main(): i32 {
+    mut cfg: SpEngineConfig = sp_config_default();
+    cfg.app_title = "SantientPHP Game Studio v2.0.0";
+    cfg.window_width = 1280;
+    cfg.window_height = 720;
+    cfg.render_width = 1280;
+    cfg.render_height = 720;
+    cfg.target_fps = 60;
+    cfg.renderer = SpRendererMode::Auto;
+    cfg.audio_enabled = false;
+    return sp_engine_run(cfg, new StudioDesktopApp());
 }

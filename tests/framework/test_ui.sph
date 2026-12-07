@@ -8,6 +8,7 @@
 // ============================================================================
 
 import "../../framework/framework.sph";
+import "../../framework/ui/ui_widgets_ext.sph";
 
 fn assert_true(cond: bool, msg: string, fails: *i32): void {
     unsafe {
@@ -123,9 +124,32 @@ fn main(): i32 {
     sp_ui_text_insert_char(ui, tinp, 105); // 'i'
     sp_ui_text_insert_char(ui, tinp, 33); // '!'
     sp_ui_text_backspace(ui, tinp);
+    sp_ui_text_move_cursor(ui, tinp, -1);
+    sp_ui_text_delete(ui, tinp);
+    sp_ui_text_insert_char(ui, tinp, 121); // 'y' -> "Hy"
     unsafe {
         let tp: *SpUiNode = sp_ui_get_node(ui, tinp);
         assert_true((*tp).text_len == 2 && (*tp).cursor_pos == 2, "FAIL: UI TextInput edit", fails);
+    }
+
+    // 3b. Dynamic growth (> 64 widgets), SplitPane, TabBar, NumericField, TreeView
+    let spn: SpUiId = sp_ui_make_splitpane(ui, root_id, false, 0.3 as f32, 400.0 as f32, 200.0 as f32);
+    let sp_left: SpUiId = sp_ui_make_treeview(ui, spn, 100.0 as f32, 100.0 as f32);
+    let sp_right: SpUiId = sp_ui_make_tabbar(ui, spn, "Scene|Assets", 2, 100.0 as f32, 24.0 as f32);
+    let num: SpUiId = sp_ui_make_numeric(ui, sp_left, "X", 50.0 as f32, 0.0 as f32, 100.0 as f32, 80.0 as f32, 20.0 as f32);
+    let swc: SpUiId = sp_ui_make_colorswatch(ui, sp_left, -65536, 20.0 as f32, 20.0 as f32);
+    mut extra_i: i32 = 0;
+    while (extra_i < 70) {
+        let li: SpUiId = sp_ui_create_widget(ui, sp_ui_label(), sp_left);
+        sp_ui_set_text(ui, li, "Item");
+        extra_i = extra_i + 1;
+    }
+    sp_ui_layout_solve(ui);
+    unsafe {
+        assert_true((*ui).cap >= 128 && spn.index > 0 && sp_right.index > 0 && num.index > 0 && swc.index > 0, "FAIL: UI dynamic growth / ext widgets", fails);
+        let lnp: *SpUiNode = sp_ui_get_node(ui, sp_left);
+        let rnp: *SpUiNode = sp_ui_get_node(ui, sp_right);
+        assert_true((*rnp).calc_x > (*lnp).calc_x, "FAIL: SplitPane horizontal split layout", fails);
     }
 
     // 4. Tweens & Screen-Space Headless Render via SpCanvasBackend

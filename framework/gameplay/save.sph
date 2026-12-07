@@ -7,7 +7,7 @@
 // ============================================================================
 
 import "../core/runtime_ffi.sph";
-import "../platform/win32_ffi.sph";
+import "../platform/hal.sph";
 import "../assets/binary.sph";
 
 fn sp_save_current_version(): i32 { return 2; }
@@ -190,8 +190,7 @@ fn sp_save_write_atomic(doc: *SpSaveDoc, path: string, tmp_path: string): bool {
         let wrote: bool = sp_byte_buf_write_file(&buf, tmp_path);
         sp_byte_buf_destroy(buf);
         if (!wrote) { return false; }
-        // MOVEFILE_REPLACE_EXISTING = 1
-        return MoveFileExA(tmp_path, path, 1) != 0;
+        return sp_hal_atomic_replace_file(tmp_path, path);
     }
 }
 

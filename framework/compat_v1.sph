@@ -1,0 +1,62 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Engine v2.0.0 - Backward-Compatibility v1.0.0 Bridge
+// Re-exports v2.0.0 framework modules together with deprecated Phase 1 v1.0.0
+// helpers (spatial_grid, body, fx/particle, tile_grid, audio_legacy) and the
+// SpGameAppV1Adapter bridging 5-arg v1 lifecycle hooks to v2 SpGameApp.
+// ============================================================================
+
+import "framework.sph";
+import "physics/spatial_grid.sph";
+import "physics/body.sph";
+import "fx/particle.sph";
+import "world/tile_grid.sph";
+import "audio/audio_legacy.sph";
+
+fn sp_occlusion_grid_from_v1(grid: *SpTileGrid, solid_min: i32, solid_max: i32, layer_mask: i32): SpOcclusionGrid {
+    unsafe {
+        if ((grid as i64) == (0 as i64)) {
+            return sp_occlusion_from_raw(0 as *i32, 0, 0, 16, solid_min, solid_max, layer_mask);
+        }
+        return sp_occlusion_from_raw((*grid).tiles, (*grid).cols, (*grid).rows, (*grid).tile_size, solid_min, solid_max, layer_mask);
+    }
+}
+
+interface SpGameAppV1 {
+    fn on_init(ctx: *SpEngineContext): Result<bool, SpError>;
+    fn on_update(ctx: *SpEngineContext, dt: f32): void;
+    fn on_fixed_update(ctx: *SpEngineContext, fixed_dt: f32): void;
+    fn on_render(ctx: *SpEngineContext): void;
+    fn on_shutdown(ctx: *SpEngineContext): void;
+}
+
+class SpGameAppV1Adapter implements SpGameApp {
+    inner: SpGameAppV1;
+
+    fn on_init(ctx: *SpEngineContext): Result<bool, SpError> {
+        return this.inner.on_init(ctx);
+    }
+
+    fn on_update(ctx: *SpEngineContext, dt: f32): void {
+        this.inner.on_update(ctx, dt);
+    }
+
+    fn on_fixed_update(ctx: *SpEngineContext, fixed_dt: f32): void {
+        this.inner.on_fixed_update(ctx, fixed_dt);
+    }
+
+    fn on_render(ctx: *SpEngineContext, alpha: f32): void {
+        this.inner.on_render(ctx);
+    }
+
+    fn on_shutdown(ctx: *SpEngineContext): void {
+        this.inner.on_shutdown(ctx);
+    }
+}
+
+fn sp_engine_run_v1(cfg: SpEngineConfig, app_v1: SpGameAppV1): i32 {
+    mut adapter = new SpGameAppV1Adapter();
+    adapter.inner = app_v1;
+    return sp_engine_run(cfg, adapter);
+}

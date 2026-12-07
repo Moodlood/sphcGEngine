@@ -1,0 +1,67 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework v2.0.0 - Platform HAL Shared Types & Enums
+// Shared across hal.sph, hal_win32.sph, and hal_posix_stub.sph.
+// ============================================================================
+
+enum SpHalCursorKind {
+    Arrow,
+    Hand,
+    Crosshair,
+    ResizeEW,
+    ResizeNS,
+    TextIBeam,
+}
+
+enum SpHalEventKind {
+    None,
+    Resize,
+    CharInput,
+    MouseWheel,
+    KeyDown,
+    KeyUp,
+    FileDrop,
+}
+
+struct SpHalEvent {
+    kind: SpHalEventKind,
+    a: i32,
+    b: i32,
+    f0: f32,
+}
+
+struct SpHalThread {
+    handle: *void,
+}
+
+struct SpHalMutex {
+    handle: *void,
+}
+
+struct SpHalCondVar {
+    cs: *void,
+    cv: *void,
+}
+
+struct SpHalAtomicI32 {
+    val: i32,
+    mtx: SpHalMutex,
+}
+
+struct SpHalDirEntry {
+    is_dir: bool,
+    size: i64,
+    name: [u8; 128],
+    name_len: i32,
+}
+
+struct SpHalGamepadRaw {
+    connected: bool,
+    buttons: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    rx: i32,
+    ry: i32,
+}

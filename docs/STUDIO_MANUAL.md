@@ -1,7 +1,16 @@
-# SantientPHP Game Studio — User Manual (`v1.0.0`)
+# SantientPHP Game Studio — User Manual (`v2.0.0`)
 
 ## Launching Studio
-Build and run the standalone editor:
+Build and run the standalone Studio v2.0.0 desktop editor inside the unified `SpEngineContext` (Hardware OpenGL with SoftwareCanvas fallback):
+```powershell
+.\build.ps1 -Release -Run
+```
+
+## Core Shortcuts & Workflow
+- **`F5` / `Play` -> `Pause` -> `Step` -> `Stop`**: Captures an in-memory `.spscene` v2 snapshot on `Play`, steps live `SpWorldRuntime` physics/systems, and restores exact scene state on `Stop`.
+- **`Ctrl+S` / `Save`**: Atomically serializes the scene to `studio_scene.spscene`.
+- **`Ctrl+Z` / `Ctrl+Y`**: Undo / Redo transform and tilemap operations.
+- **Hierarchy & Inspector**: `+Ent`, `Dup`, `Del`, viewport entity picking, pan (`RMB`), zoom-to-cursor (`Wheel`), X/Y gizmo handles, component add/remove, and `Pack` (`SPAK` v2 archive export).
 ```powershell
 sphc build studio/main.sph --gui -O0 -o bin/studio.exe
 .\bin\studio.exe

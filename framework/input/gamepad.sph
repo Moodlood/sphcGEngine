@@ -8,7 +8,7 @@
 
 import "../core/runtime_ffi.sph";
 import "../math/scalar.sph";
-import "../platform/win32_ffi.sph";
+import "../platform/hal.sph";
 
 struct SpGamepadState {
     connected: bool,
@@ -49,12 +49,10 @@ fn sp_gamepad_poll(pad: *SpGamepadState, pad_idx: i32): void {
         if ((pad as i64) == (0 as i64) || pad_idx < 0 || pad_idx >= 4) { return; }
         (*pad).prev_buttons = (*pad).buttons;
 
-        // JOYINFOEX = 52 bytes (13 x i32):
-        // [0] dwSize = 52, [1] dwFlags = 255 (JOY_RETURNALL)
-        // [2..7] dwXpos..dwVpos, [8] dwButtons, [9] dwButtonNumber, [10] dwPOV
-        mut jix: [i32; 13] = [52, 255, 32767, 32767, 32767, 32767, 32767, 32767, 0, 0, 0, 0, 0];
-        let res: i32 = joyGetPosEx(pad_idx, (&jix[0]) as *void);
-        if (res != 0) {
+        mut raw: SpHalGamepadRaw = SpHalGamepadRaw {
+            connected: false, buttons: 0, x: 32767, y: 32767, z: 32767, rx: 32767, ry: 32767,
+        };
+        if (!sp_hal_gamepad_poll_raw(pad_idx, &raw)) {
             (*pad).connected = false;
             (*pad).buttons = 0;
             (*pad).lx = 0.0 as f32; (*pad).ly = 0.0 as f32;
@@ -63,13 +61,13 @@ fn sp_gamepad_poll(pad: *SpGamepadState, pad_idx: i32): void {
             return;
         }
         (*pad).connected = true;
-        (*pad).buttons = jix[8];
+        (*pad).buttons = raw.buttons;
         let dz: f32 = (*pad).deadzone;
-        (*pad).lx = sp_gamepad_apply_deadzone(jix[2], dz);
-        (*pad).ly = sp_gamepad_apply_deadzone(jix[3], dz);
-        (*pad).rx = sp_gamepad_apply_deadzone(jix[5], dz);
-        (*pad).ry = sp_gamepad_apply_deadzone(jix[6], dz);
-        let z_norm: f32 = sp_gamepad_apply_deadzone(jix[4], 0.05 as f32);
+        (*pad).lx = sp_gamepad_apply_deadzone(raw.x, dz);
+        (*pad).ly = sp_gamepad_apply_deadzone(raw.y, dz);
+        (*pad).rx = sp_gamepad_apply_deadzone(raw.rx, dz);
+        (*pad).ry = sp_gamepad_apply_deadzone(raw.ry, dz);
+        let z_norm: f32 = sp_gamepad_apply_deadzone(raw.z, 0.05 as f32);
         if (z_norm > (0.0 as f32)) { (*pad).lt = z_norm; (*pad).rt = 0.0 as f32; }
         else { (*pad).lt = 0.0 as f32; (*pad).rt = -z_norm; }
     }

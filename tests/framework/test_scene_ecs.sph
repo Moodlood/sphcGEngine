@@ -90,7 +90,7 @@ fn main(): i32 {
 
     // 2. Archetype queries & custom runtime component registration
     let custom_hp_id: i32 = sp_ecs_register_component(ecs, sizeof(CustomHealthComp) as i32, "CustomHealth");
-    assert_true(custom_hp_id == 8, "FAIL: custom component id != 8", fails);
+    assert_true(custom_hp_id == 11, "FAIL: custom component id != 11", fails);
 
     let e3: SpEntityId = sp_ecs_create_entity(ecs, "Slime");
     sp_obj_set_tag(ecs.objects, e3, 42);

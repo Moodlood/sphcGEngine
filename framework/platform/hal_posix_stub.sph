@@ -1,0 +1,26 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework v2.0.0 - POSIX (Linux / macOS) HAL Stub
+// Reference contract matching hal_win32.sph for future non-Windows target
+// triples (X11/Wayland/Cocoa + GLX/NSOpenGL + ALSA/CoreAudio + pthread).
+// ============================================================================
+
+import "../core/runtime_ffi.sph";
+import "../math/vec.sph";
+import "../math/geom.sph";
+import "hal_types.sph";
+
+// Threading & mutexes already route through cross-platform libsph_runtime:
+fn sp_hal_posix_thread_spawn(fn_ptr: *u8, arg: *u8): SpHalThread {
+    unsafe { return SpHalThread { handle: sph_thread_spawn(fn_ptr, arg) as *void }; }
+}
+fn sp_hal_posix_thread_join(t: SpHalThread): void {
+    unsafe { if ((t.handle as i64) != (0 as i64)) { sph_thread_join(t.handle as *u8); } }
+}
+fn sp_hal_posix_sleep_ms(ms: i32): void {
+    if (ms > 0) { sph_thread_sleep_ms(ms); }
+}
+fn sp_hal_posix_ticks_now(): i64 { return sph_time_micros(); }
+fn sp_hal_posix_ticks_freq(): i64 { return 1000000 as i64; }
+fn sp_hal_posix_cpu_logical_cores(): i32 { return 4; }

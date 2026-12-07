@@ -10,6 +10,7 @@ import "../math/geom.sph";
 import "../math/color.sph";
 import "camera.sph";
 import "texture_manager.sph";
+import "render_target.sph";
 
 fn sp_blend_alpha(): i32    { return 0; }
 fn sp_blend_additive(): i32 { return 1; }
@@ -102,6 +103,10 @@ interface SpRenderBackend {
     fn set_viewport(rect: *SpRecti): void;
     fn set_camera(cam: *SpCamera2D): void;
     fn set_texture_manager(mgr: *SpTextureManager): void;
+    fn set_render_target(rt: *SpRenderTarget): void;
+    fn set_custom_shader(shader_id: i32): void;
+    fn push_clip_rect(rect: *SpRecti): void;
+    fn pop_clip_rect(): void;
     fn draw_quad(cmd: *SpRenderQuadCmd): void;
     fn draw_textured_quad(cmd: *SpRenderTexQuadCmd): void;
     fn draw_line(cmd: *SpRenderLineCmd): void;

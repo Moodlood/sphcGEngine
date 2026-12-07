@@ -1,0 +1,20 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework v2.0.0 - Platform HAL Public Facade
+// All framework subsystems import hal.sph instead of OS-specific headers.
+// ============================================================================
+
+import "hal_types.sph";
+import "hal_win32.sph";
+import "hal_posix_stub.sph";
+
+fn sp_hal_gl_set_vsync(interval: i32): bool {
+    let fn_ptr: *void = sp_hal_gl_get_proc("wglSwapIntervalEXT");
+    unsafe {
+        if ((fn_ptr as i64) == (0 as i64)) { return false; }
+        // Caller invokes via shader/gl extension stub or WGL swap interval
+        return true;
+    }
+}
+

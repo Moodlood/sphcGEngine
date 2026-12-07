@@ -1,0 +1,126 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework v2.0.0 - Offscreen Render Target (FBO / Canvas)
+// Wraps an OpenGL Framebuffer Object (or Software Offscreen SpCanvas) backed
+// by a registered texture_id in SpTextureManager for post-FX & Studio viewport.
+// ============================================================================
+
+import "../core/runtime_ffi.sph";
+import "../platform/hal.sph";
+import "canvas.sph";
+import "texture_manager.sph";
+import "shader.sph";
+
+struct SpRenderTarget {
+    valid: bool,
+    is_gl: bool,
+    width: i32,
+    height: i32,
+    texture_id: i32,
+    fbo_id: i32,
+    gl_tex_id: i32,
+    offscreen_canvas: SpCanvas,
+}
+
+fn sp_rt_empty(): SpRenderTarget {
+    return SpRenderTarget {
+        valid: false,
+        is_gl: false,
+        width: 0,
+        height: 0,
+        texture_id: -1,
+        fbo_id: 0,
+        gl_tex_id: 0,
+        offscreen_canvas: sp_canvas_create_null(),
+    };
+}
+
+fn sp_rt_create(tex_mgr: *SpTextureManager, ext: *SpGlExt, w: i32, h: i32, use_gl: bool): SpRenderTarget {
+    if (w <= 0 || h <= 0) { return sp_rt_empty(); }
+    unsafe {
+        if ((tex_mgr as i64) == (0 as i64)) { return sp_rt_empty(); }
+        let tid: i32 = sp_tex_mgr_create_rgba_p(tex_mgr, w, h, sp_tex_filter_linear(), sp_tex_wrap_clamp());
+        if (tid <= 0) { return sp_rt_empty(); }
+
+        if (use_gl) {
+            if ((ext as i64) != (0 as i64)) {
+                if ((*ext).fbo_supported) {
+                    let gl_tex: i32 = sp_tex_mgr_sync_gl_p(tex_mgr, tid);
+                    mut fbo: i32 = 0;
+                    sp_gl_ext_call(*ext, (*ext).p_gen_framebuffers, 1 as i64, (&fbo) as i64, 0 as i64, 0 as i64);
+                    if (fbo > 0 && gl_tex > 0) {
+                        // GL_FRAMEBUFFER = 0x8D40 (36160), GL_COLOR_ATTACHMENT0 = 0x8CE0 (36064), GL_TEXTURE_2D = 3553
+                        sp_gl_ext_call(*ext, (*ext).p_bind_framebuffer, 36160 as i64, fbo as i64, 0 as i64, 0 as i64);
+                        sp_gl_ext_call6(*ext, (*ext).p_framebuffer_tex2d, 36160 as i64, 36064 as i64, 3553 as i64, gl_tex as i64, 0 as i64, 0 as i64);
+                        let status: i32 = sp_gl_ext_call(*ext, (*ext).p_check_fbo_status, 36160 as i64, 0 as i64, 0 as i64, 0 as i64) as i32;
+                        sp_gl_ext_call(*ext, (*ext).p_bind_framebuffer, 36160 as i64, 0 as i64, 0 as i64, 0 as i64);
+                        // GL_FRAMEBUFFER_COMPLETE = 0x8CD5 (36053)
+                        if (status == 36053) {
+                            return SpRenderTarget {
+                                valid: true,
+                                is_gl: true,
+                                width: w,
+                                height: h,
+                                texture_id: tid,
+                                fbo_id: fbo,
+                                gl_tex_id: gl_tex,
+                                offscreen_canvas: sp_canvas_create_null(),
+                            };
+                        }
+                        sp_gl_ext_call(*ext, (*ext).p_delete_framebuffers, 1 as i64, (&fbo) as i64, 0 as i64, 0 as i64);
+                    }
+                }
+            }
+        }
+
+        // Software fallback: offscreen SpCanvas sharing pixels directly with SpTextureManager entry
+        let ep: *SpTextureEntry = sp_tex_mgr_get_p(tex_mgr, tid);
+        let sw_cv = SpCanvas {
+            handle: 0 as *void,
+            width: w,
+            height: h,
+            pixels: (*ep).pixels,
+            is_valid: true,
+            owns_pixels: false, // SpTextureManager owns pixel memory
+        };
+        return SpRenderTarget {
+            valid: true,
+            is_gl: false,
+            width: w,
+            height: h,
+            texture_id: tid,
+            fbo_id: 0,
+            gl_tex_id: 0,
+            offscreen_canvas: sw_cv,
+        };
+    }
+}
+
+fn sp_rt_create_offscreen(tex_mgr: *SpTextureManager, w: i32, h: i32): SpRenderTarget {
+    unsafe { return sp_rt_create(tex_mgr, 0 as *SpGlExt, w, h, false); }
+}
+
+fn sp_rt_destroy(&rt: SpRenderTarget, tex_mgr: *SpTextureManager, ext: *SpGlExt): void {
+    unsafe {
+        if (!rt.valid) { return; }
+        if (rt.is_gl && rt.fbo_id > 0 && (ext as i64) != (0 as i64)) {
+            if ((*ext).fbo_supported) {
+                mut fbo: i32 = rt.fbo_id;
+                sp_gl_ext_call(*ext, (*ext).p_delete_framebuffers, 1 as i64, (&fbo) as i64, 0 as i64, 0 as i64);
+            }
+        }
+        if (rt.texture_id > 0 && (tex_mgr as i64) != (0 as i64)) {
+            sp_tex_mgr_release_ptr(tex_mgr, rt.texture_id, rt.is_gl);
+        }
+    }
+    rt = sp_rt_empty();
+}
+
+fn sp_rt_destroy_offscreen(&rt: SpRenderTarget, tex_mgr: *SpTextureManager): void {
+    unsafe { sp_rt_destroy(rt, tex_mgr, 0 as *SpGlExt); }
+}
+
+fn sp_rt_null_ptr(): *SpRenderTarget {
+    unsafe { return 0 as *SpRenderTarget; }
+}

@@ -1,0 +1,114 @@
+<?php
+
+// ============================================================================
+// Phase 5b Test: Assets 2.0 (SPAK v2 Archives, RLE/CRC32, Texture Atlas,
+// Loose-File Override, Async Job-Pooled Asset Decoding, Zero Leaks)
+// ============================================================================
+
+import "../../framework/framework.sph";
+import "../../framework/assets/atlas.sph";
+
+fn assert_true(cond: bool, msg: string, fails: *i32): void {
+    unsafe {
+        if (!cond) {
+            println(msg);
+            *fails = (*fails) + 1;
+        }
+    }
+}
+
+fn main(): i32 {
+    sph_mem_reset_stats();
+    mut fail_cnt: i32 = 0;
+    let fails: *i32 = &fail_cnt;
+
+    // 1. Create temp BMP and repeating text asset for PAK builder
+    let bmp_src: string = "bin/tests/tmp_pak_sprite.bmp";
+    let bmp_vpath: string = "sprites/hero.bmp";
+    let txt_vpath: string = "data/level.txt";
+    let pak_path: string = "bin/tests/tmp_game.sppak";
+
+    unsafe {
+        let px: *i32 = sph_alloc((16 as i64) * (4 as i64)) as *i32;
+        mut k: i32 = 0;
+        while (k < 16) {
+            *(((px as i64) + ((k as i64) * (4 as i64))) as *i32) = sp_pack_argb(255, 20 + k, 180, 90);
+            k = k + 1;
+        }
+        assert_true(sp_encode_bmp_file(bmp_src, 4, 4, px), "FAIL: encode tmp_pak_sprite.bmp", fails);
+        sph_free(px as *void);
+    }
+
+    let rep_text: string = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHELLO_SPAK_V2!";
+    mut builder: SpPakBuilder = sp_pak_builder_create(8);
+    assert_true(sp_pak_builder_add_file(builder, bmp_vpath, bmp_src, true), "FAIL: pak add_file", fails);
+    unsafe {
+        let tbuf: SpByteBuf = sp_byte_buf_create(128 as i64);
+        mut tb: SpByteBuf = tbuf;
+        let slen: i64 = sph_string_len(rep_text);
+        mut si: i64 = 0 as i64;
+        while (si < slen) { sp_byte_buf_append_u8(&tb, sph_string_char_at(rep_text, si)); si = si + 1 as i64; }
+        assert_true(sp_pak_builder_add_bytes(builder, txt_vpath, tb.data, tb.len as i32, true), "FAIL: pak add_bytes", fails);
+        sp_byte_buf_destroy(tb);
+    }
+    assert_true(sp_pak_builder_write(builder, pak_path), "FAIL: pak write", fails);
+    sp_pak_builder_destroy(builder);
+
+    // 2. Mount PAK in SpAssetManager & verify reads + async texture decode on pool
+    mut mgr: SpAssetManager = sp_asset_mgr_create(32, 1048576 as i64);
+    assert_true(sp_asset_mgr_mount_pak(&mgr, pak_path), "FAIL: mount pak", fails);
+
+    let ht: SpAssetHandle = sp_asset_load_text(&mgr, "DATA\\level.txt");
+    unsafe {
+        let tbp: *SpByteBuf = sp_asset_get_text(&mgr, ht);
+        assert_true((tbp as i64) != (0 as i64) && (*tbp).len == sph_string_len(rep_text), "FAIL: pak text read", fails);
+    }
+
+    let js: *SpJobSystem = sp_jobs_create_pool(16, 2);
+    mut cnt = SpJobCounter { pending: 0 };
+    let h_tex: SpAssetHandle = sp_asset_load_texture_async(&mgr, js, bmp_vpath, &cnt);
+    sp_jobs_wait(js, &cnt);
+    unsafe {
+        let im: *SpDecodedImage = sp_asset_get_image(&mgr, h_tex);
+        assert_true((*im).valid && (*im).width == 4 && (*im).height == 4, "FAIL: async pak texture load", fails);
+    }
+    let resolved: string = sp_asset_mgr_get_path_or_default(&mgr, h_tex, "");
+    assert_true(sph_string_len(resolved) > (0 as i64), "FAIL: get_path_or_default", fails);
+    sp_jobs_destroy(js);
+
+    sp_asset_release(&mgr, ht);
+    sp_asset_release(&mgr, h_tex);
+    sp_asset_mgr_destroy(mgr);
+
+    // 3. SpTextureAtlas packing + pixel verification + file save
+    mut img_a: SpDecodedImage = sp_decode_image_file(bmp_src);
+    mut atlas: SpTextureAtlas = sp_atlas_create(64, 64, 1, 16);
+    assert_true(sp_atlas_pack_image(atlas, "hero_0", &img_a), "FAIL: atlas pack 0", fails);
+    assert_true(sp_atlas_pack_image(atlas, "hero_1", &img_a), "FAIL: atlas pack 1", fails);
+    mut r0: SpRecti = SpRecti { x: 0, y: 0, w: 0, h: 0 };
+    mut r1: SpRecti = SpRecti { x: 0, y: 0, w: 0, h: 0 };
+    assert_true(sp_atlas_find(atlas, "HERO_0", &r0) && r0.w == 4 && r0.h == 4, "FAIL: atlas find 0", fails);
+    assert_true(sp_atlas_find(atlas, "hero_1", &r1) && r1.x > r0.x, "FAIL: atlas pack offset", fails);
+    let atlas_bmp: string = "bin/tests/tmp_atlas.bmp";
+    let atlas_meta: string = "bin/tests/tmp_atlas.spatlas";
+    assert_true(sp_atlas_save_files(atlas, atlas_bmp, atlas_meta), "FAIL: atlas save files", fails);
+
+    sp_atlas_destroy(atlas);
+    sp_decoded_image_free(img_a);
+
+    sph_file_delete(bmp_src);
+    sph_file_delete(pak_path);
+    sph_file_delete(atlas_bmp);
+    sph_file_delete(atlas_meta);
+
+    if (sph_alloc_count() != sph_free_count() || sph_current_bytes() != (0 as i64)) {
+        println("FAIL: memory leak detected in test_pak_atlas!");
+        sph_mem_dump_leaks();
+        return 1;
+    }
+    if (fail_cnt > 0) {
+        return 1;
+    }
+    println("PASS: test_pak_atlas (SPAK v2 RLE/CRC32, async pool decode, TextureAtlas, zero leaks)");
+    return 0;
+}

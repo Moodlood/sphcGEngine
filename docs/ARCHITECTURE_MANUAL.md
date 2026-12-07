@@ -1,7 +1,7 @@
-# SantientPHP 2D Game Framework — Architecture Manual (`v1.0.0`)
+# SantientPHP 2D Game Framework — Architecture Manual (`v2.0.0`)
 
 ## 1. Design Philosophy
-The **SantientPHP 2D Game Framework** is a native, self-contained 2D game engine and editor suite built in SantientPHP (`.sph` compiled by `sphc`) using Win32, WGL/OpenGL, and WinMM system libraries with zero external C runtime dependencies beyond `libsph_gui.a`.
+The **SantientPHP 2D Game Framework** is a native, self-contained 2D game engine and editor suite built in SantientPHP (`.sph` compiled by `sphc`) isolated behind `framework/platform/hal.sph` with zero external runtime DLL dependencies.
 
 Key invariants enforced across all subsystems:
 - **Strict Dependency DAG**: `framework/` never imports from `games/` or `studio/`.
@@ -11,7 +11,11 @@ Key invariants enforced across all subsystems:
 ## 2. Subsystem Overview
 - **Core (`framework/core/`)**: `error.sph`, `fmt.sph`, `log.sph`, `config.sph`, `engine.sph`, `mem.sph` (`SpFrameArena`, `SpBlockPool`), `jobs.sph`, `profiler.sph`, `crash.sph`.
 - **Math (`framework/math/`)**: `scalar.sph`, `vec.sph`, `geom.sph`, `transform.sph`, `color.sph`, `easing.sph`, `simd.sph` (128-bit `f32x4` with scalar parity).
-- **Platform (`framework/platform/`)**: Win32 window, QPC clock, raw input, and Win32/WGL/WinMM FFI.
+- **Platform (`framework/platform/`)**: Cross-platform HAL facade (`hal.sph`, `hal_types.sph`, `hal_win32.sph`, `hal_posix_stub.sph`), window, QPC clock, and raw input.
+- **Renderer (`framework/gfx/`)**: Programmable OpenGL 2.0+/3.3+ VBO/EBO/FBO multi-texture batcher + `SpCanvas` fallback + `5x9` mixed-case fonts (`font_builtin.sph`) + `SpRenderTarget`.
+- **Scene & ECS 2.0 (`framework/scene/`)**: Auto-growing `SpEcsWorld`, generic `sp_ecs_add<T>` / `sp_ecs_get<T>`, `SpWorldRuntime` systems, `.spscene` v2 atomic & memory buffer serialization.
+- **Audio & Assets 2.0 (`framework/audio/`, `framework/assets/`)**: Biquad bus DSP & soft limiter, IMA-ADPCM (`SPAC`), streaming WAV, `SPAK` v2 virtual archives, `SpTextureAtlas`, and async pool texture decoding.
+- **Physics & UI 2.0 (`framework/physics/`, `framework/ui/`)**: Island sleeping, prismatic motor joints, `sp_phys_shape_cast`, greedy tilemap colliders, dynamic UI growth, recursive scissor clipping, clipboard, and `ui_widgets_ext.sph`.
 - **Scene (`framework/scene/`)**: Generational `SpEntityId` object table, sparse-set + archetype `SpEcsWorld`, hierarchical transforms, priority `SpEventBus`, `SpSceneManager` stack, and `.spscene` serialization.
 - **Graphics (`framework/gfx/`)**: Unified `SpRenderBackend`, `SpCanvasBackend`, `SpGlBackend`, sorted `SpSpriteBatch`, `SpCamera2D`, `SpLighting` + `SpPostFx`, `SpTextureManager`, `SpShaderManager`.
 - **Physics (`framework/physics/`)**: `SpPhysicsWorld`, `AABB`/`Circle`/`OBB`/`Capsule`/`ConvexPolygon` shapes, `SpSpatialHash`, SAT narrowphase, CCD, triggers, raycasts, and sequential-impulse joints.

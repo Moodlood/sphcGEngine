@@ -1,0 +1,132 @@
+<?php
+
+// ============================================================================
+// SantientPHP Game Studio v2.0.0 - Live Entity Hierarchy Panel
+// Synchronizes SpEcsWorld active entities into TreeView/VBox UI rows with
+// add, duplicate, delete, and reparent actions.
+// ============================================================================
+
+import "../framework/core/runtime_ffi.sph";
+import "../framework/scene/object.sph";
+import "../framework/scene/ecs.sph";
+import "../framework/ui/ui_theme.sph";
+import "../framework/ui/ui_tree.sph";
+
+struct SpStudioHierarchy {
+    cap: i32,
+    count: i32,
+    entities: *SpEntityId,
+    selected_row: i32,
+}
+
+fn sp_studio_hier_create(cap: i32): *SpStudioHierarchy {
+    mut c: i32 = cap;
+    if (c < 16) { c = 128; }
+    unsafe {
+        let h: *SpStudioHierarchy = sph_alloc(sizeof(SpStudioHierarchy) as i64) as *SpStudioHierarchy;
+        (*h).cap = c;
+        (*h).count = 0;
+        (*h).selected_row = -1;
+        (*h).entities = sph_alloc((c as i64) * (sizeof(SpEntityId) as i64)) as *SpEntityId;
+        memset((*h).entities as *void, 0, (c as i64) * (sizeof(SpEntityId) as i64));
+        return h;
+    }
+}
+
+fn sp_studio_hier_destroy(h: *SpStudioHierarchy): void {
+    unsafe {
+        if ((h as i64) == (0 as i64)) { return; }
+        if (((*h).entities as i64) != (0 as i64)) {
+            sph_free((*h).entities as *void);
+            (*h).entities = 0 as *SpEntityId;
+        }
+        sph_free(h as *void);
+    }
+}
+
+fn sp_studio_hier_rebuild(h: *SpStudioHierarchy, ecs: *SpEcsWorld, sel: SpEntityId): i32 {
+    unsafe {
+        if ((h as i64) == (0 as i64) || (ecs as i64) == (0 as i64)) { return 0; }
+        (*h).count = 0;
+        (*h).selected_row = -1;
+        let tbl: *SpObjectTable = (*ecs).objects;
+        if ((tbl as i64) == (0 as i64)) { return 0; }
+        mut i: i32 = 0;
+        while (i < (*tbl).high_water && (*h).count < (*h).cap) {
+            let id: SpEntityId = sp_obj_slot_id(tbl, i);
+            if (id.index >= 0) {
+                let ep: *SpEntityId = (((*h).entities as i64) + (((*h).count as i64) * (sizeof(SpEntityId) as i64))) as *SpEntityId;
+                *ep = id;
+                if (id.index == sel.index && id.generation == sel.generation) {
+                    (*h).selected_row = (*h).count;
+                }
+                (*h).count = (*h).count + 1;
+            }
+            i = i + 1;
+        }
+        return (*h).count;
+    }
+}
+
+fn sp_studio_hier_add_entity(ecs: *SpEcsWorld, name: string, wx: f32, wy: f32): SpEntityId {
+    unsafe {
+        if ((ecs as i64) == (0 as i64)) { return sp_entity_null(); }
+        let id: SpEntityId = sp_ecs_create_entity(*ecs, name);
+        if (id.index < 0) { return id; }
+        mut xf: SpTransformComp = sp_transform_comp_default();
+        xf.local_x = wx;
+        xf.local_y = wy;
+        xf.world_x = wx;
+        xf.world_y = wy;
+        xf.prev_world_x = wx;
+        xf.prev_world_y = wy;
+        sp_ecs_add_transform(*ecs, id, xf);
+        mut sp: SpSpriteComp = sp_sprite_comp_default(0, SpRecti { x: 0, y: 0, w: 32, h: 32 });
+        sp.color = -16730945; // cyan-tinted placeholder quad
+        sp_ecs_add_sprite(*ecs, id, sp);
+        return id;
+    }
+}
+
+fn sp_studio_hier_duplicate(ecs: *SpEcsWorld, src: SpEntityId, copy_name: string): SpEntityId {
+    unsafe {
+        if ((ecs as i64) == (0 as i64)) { return sp_entity_null(); }
+        if (!sp_obj_is_alive((*ecs).objects, src)) { return sp_entity_null(); }
+        let dup: SpEntityId = sp_ecs_create_entity(*ecs, copy_name);
+        if (dup.index < 0) { return dup; }
+        let xf: *SpTransformComp = sp_ecs_get_transform(*ecs, src);
+        if ((xf as i64) != (0 as i64)) {
+            mut cxf: SpTransformComp = *xf;
+            cxf.local_x = cxf.local_x + (24.0 as f32);
+            cxf.local_y = cxf.local_y + (24.0 as f32);
+            sp_ecs_add_transform(*ecs, dup, cxf);
+        }
+        let sp: *SpSpriteComp = sp_ecs_get_sprite(*ecs, src);
+        if ((sp as i64) != (0 as i64)) {
+            sp_ecs_add_sprite(*ecs, dup, *sp);
+        }
+        let rb: *SpRigidBodyComp = sp_ecs_get_rigidbody(*ecs, src);
+        if ((rb as i64) != (0 as i64)) {
+            mut crb: SpRigidBodyComp = *rb;
+            crb.body_idx = -1;
+            crb.body_gen = 0;
+            sp_ecs_add_rigidbody(*ecs, dup, crb);
+        }
+        let col: *SpColliderComp = sp_ecs_get_collider(*ecs, src);
+        if ((col as i64) != (0 as i64)) {
+            sp_ecs_add_collider(*ecs, dup, *col);
+        }
+        return dup;
+    }
+}
+
+fn sp_studio_hier_delete(ecs: *SpEcsWorld, id: SpEntityId): bool {
+    unsafe {
+        if ((ecs as i64) == (0 as i64)) { return false; }
+        if (!sp_obj_is_alive((*ecs).objects, id)) { return false; }
+        sp_ecs_destroy_entity(*ecs, id);
+        sp_ecs_flush_destroyed(*ecs);
+        return true;
+    }
+}
+

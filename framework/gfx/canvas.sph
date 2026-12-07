@@ -1,16 +1,17 @@
 <?php
 
 // ============================================================================
-// SantientPHP 2D Game Framework - Software Framebuffer Canvas & Rasterizer
-// Framework-owned rasterization, alpha-blended sprite blitting & 5x7 font.
-// Uses libsph_gui.a strictly for Win32 DIB surface creation & StretchBlt present.
+// SantientPHP 2D Game Framework v2.0.0 - Software Framebuffer Canvas
+// Framework-owned rasterization, alpha-blended sprite blitting & mixed-case
+// ASCII (32..126) 5x9 bitmap font. Uses HAL strictly for DIB present.
 // ============================================================================
 
 import "../core/runtime_ffi.sph";
 import "../core/fmt.sph";
-import "../platform/win32_ffi.sph";
+import "../platform/hal.sph";
 import "../math/vec.sph";
 import "../math/color.sph";
+import "font_builtin.sph";
 
 struct SpCanvas {
     handle: *void,
@@ -35,7 +36,7 @@ fn sp_canvas_create_null(): SpCanvas {
 }
 
 fn sp_canvas_create(hwnd: *void, width: i32, height: i32): SpCanvas {
-    let c: *void = sph_canvas_create(hwnd, width, height);
+    let c: *void = sp_hal_canvas_create(hwnd, width, height);
     mut ok: bool = false;
     unsafe {
         ok = (c as i64) != (0 as i64);
@@ -43,7 +44,7 @@ fn sp_canvas_create(hwnd: *void, width: i32, height: i32): SpCanvas {
     if (!ok) {
         return sp_canvas_create_null();
     }
-    let pix: *i32 = sph_canvas_get_pixels(c);
+    let pix: *i32 = sp_hal_canvas_pixels(c);
     return SpCanvas {
         handle: c,
         width: width,
@@ -98,7 +99,7 @@ fn sp_canvas_destroy(&ce: SpCanvas): void {
                 sph_free(ce.pixels as *void);
             }
         } else if ((ce.handle as i64) != (0 as i64)) {
-            sph_canvas_destroy(ce.handle);
+            sp_hal_canvas_destroy(ce.handle);
         }
         ce.handle = 0 as *void;
         ce.pixels = 0 as *i32;
@@ -109,7 +110,6 @@ fn sp_canvas_destroy(&ce: SpCanvas): void {
 
 fn sp_canvas_clear(ce: SpCanvas, color: i32): void {
     if (!ce.is_valid) { return; }
-    // SIMD i32x4 4-pixel store when total pixel count is multiple of 4
     let total: i32 = ce.width * ce.height;
     let cvec = i32x4::splat(color);
     mut i: i32 = 0;
@@ -199,7 +199,7 @@ fn sp_canvas_present(ce: SpCanvas): void {
     if (!ce.is_valid || ce.owns_pixels) { return; }
     unsafe {
         if ((ce.handle as i64) != (0 as i64)) {
-            sph_canvas_present(ce.handle);
+            sp_hal_canvas_present(ce.handle);
         }
     }
 }
@@ -330,313 +330,27 @@ fn sp_canvas_fill_circle(ce: SpCanvas, cx: i32, cy: i32, r: i32, color: i32): vo
     }
 }
 
-// present moved above
-
-// ----------------------------------------------------------------------------
-// Embedded 5x7 Bitmap Font Rasterizer (Zero Heap Allocations)
-// ----------------------------------------------------------------------------
-
 fn sp_font_glyph_row(c: i32, row: i32): i32 {
-    if (c == 48) { // '0'
-        if (row == 0 || row == 6) { return 14; }
-        if (row == 1 || row == 5) { return 17; }
-        if (row == 2) { return 19; }
-        if (row == 3) { return 21; }
-        if (row == 4) { return 25; }
-        return 0;
-    }
-    if (c == 49) { // '1'
-        if (row == 0) { return 4; }
-        if (row == 1) { return 12; }
-        if (row == 6) { return 31; }
-        return 4;
-    }
-    if (c == 50) { // '2'
-        if (row == 0) { return 14; }
-        if (row == 1) { return 17; }
-        if (row == 2) { return 1; }
-        if (row == 3) { return 6; }
-        if (row == 4) { return 8; }
-        if (row == 5) { return 16; }
-        if (row == 6) { return 31; }
-        return 0;
-    }
-    if (c == 51) { // '3'
-        if (row == 0 || row == 6) { return 14; }
-        if (row == 1 || row == 5) { return 17; }
-        if (row == 2) { return 1; }
-        if (row == 3) { return 6; }
-        if (row == 4) { return 1; }
-        return 0;
-    }
-    if (c == 52) { // '4'
-        if (row == 0) { return 2; }
-        if (row == 1) { return 6; }
-        if (row == 2) { return 10; }
-        if (row == 3) { return 18; }
-        if (row == 4) { return 31; }
-        if (row == 5 || row == 6) { return 2; }
-        return 0;
-    }
-    if (c == 53) { // '5'
-        if (row == 0 || row == 6) { return 31; }
-        if (row == 1) { return 16; }
-        if (row == 2) { return 30; }
-        if (row == 3 || row == 4) { return 1; }
-        if (row == 5) { return 17; }
-        return 0;
-    }
-    if (c == 54) { // '6'
-        if (row == 0 || row == 6) { return 14; }
-        if (row == 1) { return 17; }
-        if (row == 2) { return 16; }
-        if (row == 3) { return 30; }
-        if (row == 4 || row == 5) { return 17; }
-        return 0;
-    }
-    if (c == 55) { // '7'
-        if (row == 0) { return 31; }
-        if (row == 1) { return 1; }
-        if (row == 2) { return 2; }
-        if (row == 3) { return 4; }
-        if (row == 4) { return 8; }
-        if (row == 5 || row == 6) { return 8; }
-        return 0;
-    }
-    if (c == 56) { // '8'
-        if (row == 0 || row == 3 || row == 6) { return 14; }
-        if (row == 1 || row == 2 || row == 4 || row == 5) { return 17; }
-        return 0;
-    }
-    if (c == 57) { // '9'
-        if (row == 0 || row == 6) { return 14; }
-        if (row == 1 || row == 2) { return 17; }
-        if (row == 3) { return 15; }
-        if (row == 4) { return 1; }
-        if (row == 5) { return 17; }
-        return 0;
-    }
-    if (c == 65) { // 'A'
-        if (row == 0) { return 14; }
-        if (row == 1 || row == 2) { return 17; }
-        if (row == 3) { return 31; }
-        if (row >= 4) { return 17; }
-        return 0;
-    }
-    if (c == 66) { // 'B'
-        if (row == 0 || row == 3 || row == 6) { return 30; }
-        return 17;
-    }
-    if (c == 67) { // 'C'
-        if (row == 0 || row == 6) { return 14; }
-        if (row == 1 || row == 5) { return 17; }
-        return 16;
-    }
-    if (c == 68) { // 'D'
-        if (row == 0 || row == 6) { return 30; }
-        return 17;
-    }
-    if (c == 69) { // 'E'
-        if (row == 0 || row == 6) { return 31; }
-        if (row == 3) { return 30; }
-        return 16;
-    }
-    if (c == 70) { // 'F'
-        if (row == 0) { return 31; }
-        if (row == 3) { return 30; }
-        return 16;
-    }
-    if (c == 71) { // 'G'
-        if (row == 0 || row == 6) { return 14; }
-        if (row == 1) { return 17; }
-        if (row == 2) { return 16; }
-        if (row == 3) { return 23; }
-        if (row == 4 || row == 5) { return 17; }
-        return 0;
-    }
-    if (c == 72) { // 'H'
-        if (row == 3) { return 31; }
-        return 17;
-    }
-    if (c == 73) { // 'I'
-        if (row == 0 || row == 6) { return 31; }
-        return 4;
-    }
-    if (c == 74) { // 'J'
-        if (row == 0) { return 31; }
-        if (row <= 4) { return 2; }
-        if (row == 5) { return 18; }
-        if (row == 6) { return 12; }
-        return 0;
-    }
-    if (c == 75) { // 'K'
-        if (row == 0 || row == 6) { return 17; }
-        if (row == 1 || row == 5) { return 18; }
-        if (row == 2 || row == 4) { return 20; }
-        if (row == 3) { return 24; }
-        return 0;
-    }
-    if (c == 76) { // 'L'
-        if (row == 6) { return 31; }
-        return 16;
-    }
-    if (c == 77) { // 'M'
-        if (row == 0) { return 17; }
-        if (row == 1) { return 27; }
-        if (row == 2) { return 21; }
-        return 17;
-    }
-    if (c == 78) { // 'N'
-        if (row == 0 || row == 6) { return 17; }
-        if (row == 1) { return 25; }
-        if (row == 2) { return 21; }
-        if (row == 3) { return 19; }
-        return 17;
-    }
-    if (c == 79) { // 'O'
-        if (row == 0 || row == 6) { return 14; }
-        return 17;
-    }
-    if (c == 80) { // 'P'
-        if (row == 0 || row == 3) { return 30; }
-        if (row == 1 || row == 2) { return 17; }
-        return 16;
-    }
-    if (c == 81) { // 'Q'
-        if (row == 0) { return 14; }
-        if (row == 5) { return 19; }
-        if (row == 6) { return 13; }
-        return 17;
-    }
-    if (c == 82) { // 'R'
-        if (row == 0 || row == 3) { return 30; }
-        if (row == 1 || row == 2) { return 17; }
-        if (row == 4) { return 20; }
-        if (row == 5) { return 18; }
-        if (row == 6) { return 17; }
-        return 0;
-    }
-    if (c == 83) { // 'S'
-        if (row == 0 || row == 3 || row == 6) { return 14; }
-        if (row == 1 || row == 2) { return 16; }
-        if (row == 4 || row == 5) { return 1; }
-        return 0;
-    }
-    if (c == 84) { // 'T'
-        if (row == 0) { return 31; }
-        return 4;
-    }
-    if (c == 85) { // 'U'
-        if (row == 6) { return 14; }
-        return 17;
-    }
-    if (c == 86) { // 'V'
-        if (row <= 4) { return 17; }
-        if (row == 5) { return 10; }
-        if (row == 6) { return 4; }
-        return 0;
-    }
-    if (c == 87) { // 'W'
-        if (row <= 3) { return 17; }
-        if (row == 4) { return 21; }
-        if (row == 5) { return 27; }
-        if (row == 6) { return 17; }
-        return 0;
-    }
-    if (c == 88) { // 'X'
-        if (row == 0 || row == 6) { return 17; }
-        if (row == 1 || row == 5) { return 10; }
-        if (row == 2 || row == 4) { return 4; }
-        if (row == 3) { return 4; }
-        return 0;
-    }
-    if (c == 89) { // 'Y'
-        if (row == 0 || row == 1) { return 17; }
-        if (row == 2) { return 10; }
-        return 4;
-    }
-    if (c == 90) { // 'Z'
-        if (row == 0 || row == 6) { return 31; }
-        if (row == 1) { return 2; }
-        if (row == 2) { return 4; }
-        if (row == 3) { return 8; }
-        if (row == 4) { return 16; }
-        if (row == 5) { return 31; }
-        return 0;
-    }
-    if (c == 58) { // ':'
-        if (row == 2 || row == 4) { return 4; }
-        return 0;
-    }
-    if (c == 46) { // '.'
-        if (row == 6) { return 4; }
-        return 0;
-    }
-    if (c == 45) { // '-'
-        if (row == 3) { return 14; }
-        return 0;
-    }
-    if (c == 43) { // '+'
-        if (row == 1 || row == 5 || row == 2 || row == 4) { return 4; }
-        if (row == 3) { return 31; }
-        return 0;
-    }
-    if (c == 33) { // '!'
-        if (row <= 4 || row == 6) { return 4; }
-        return 0;
-    }
-    if (c == 63) { // '?'
-        if (row == 0) { return 14; }
-        if (row == 1) { return 17; }
-        if (row == 2) { return 1; }
-        if (row == 3) { return 6; }
-        if (row == 4 || row == 6) { return 4; }
-        return 0;
-    }
-    if (c == 47) { // '/'
-        if (row == 0) { return 1; }
-        if (row == 1) { return 2; }
-        if (row == 2 || row == 3) { return 4; }
-        if (row == 4) { return 8; }
-        if (row == 5 || row == 6) { return 16; }
-        return 0;
-    }
-    if (c == 91) { // '['
-        if (row == 0 || row == 6) { return 14; }
-        return 8;
-    }
-    if (c == 93) { // ']'
-        if (row == 0 || row == 6) { return 14; }
-        return 2;
-    }
-    if (c == 35) { // '#'
-        if (row == 1 || row == 5) { return 10; }
-        if (row == 2 || row == 4) { return 31; }
-        if (row == 3) { return 10; }
-        return 0;
-    }
-    return 0;
+    return sp_font_builtin_row(c, row);
 }
 
 fn sp_canvas_draw_char(ce: SpCanvas, x: i32, y: i32, ascii: i32, color: i32, scale: i32): void {
-    mut code: i32 = ascii;
-    if (code >= 97 && code <= 122) {
-        code = code - 32;
-    }
     mut row: i32 = 0;
-    while (row < 7) {
-        let mask: i32 = sp_font_glyph_row(code, row);
-        mut col: i32 = 0;
-        while (col < 5) {
-            let bit: i32 = (mask >> (4 - col)) & 1;
-            if (bit == 1) {
-                if (scale <= 1) {
-                    sp_canvas_set_pixel(ce, x + col, y + row, color);
-                } else {
-                    sp_canvas_fill_rect(ce, x + col * scale, y + row * scale, scale, scale, color);
+    while (row < 9) {
+        let mask: i32 = sp_font_builtin_row(ascii, row);
+        if (mask != 0) {
+            mut col: i32 = 0;
+            while (col < 5) {
+                let bit: i32 = (mask >> (4 - col)) & 1;
+                if (bit == 1) {
+                    if (scale <= 1) {
+                        sp_canvas_set_pixel(ce, x + col, y + row, color);
+                    } else {
+                        sp_canvas_fill_rect(ce, x + col * scale, y + row * scale, scale, scale, color);
+                    }
                 }
+                col = col + 1;
             }
-            col = col + 1;
         }
         row = row + 1;
     }
@@ -655,7 +369,6 @@ fn sp_canvas_draw_text(ce: SpCanvas, x: i32, y: i32, text: string, color: i32, s
     }
 }
 
-// Draws directly from a reusable SpFmtBuf with zero string allocation
 fn sp_canvas_draw_fmt_buf(ce: SpCanvas, x: i32, y: i32, buf: SpFmtBuf, color: i32, scale: i32): void {
     mut i: i64 = 0 as i64;
     mut cur_x: i32 = x;
@@ -667,4 +380,3 @@ fn sp_canvas_draw_fmt_buf(ce: SpCanvas, x: i32, y: i32, buf: SpFmtBuf, color: i3
         i = i + (1 as i64);
     }
 }
-

@@ -1,0 +1,116 @@
+<?php
+
+// ============================================================================
+// Phase 7 Test: SantientPHP Game Studio v2.0.0
+// Tests: Hierarchy add/dup/delete, viewport pick/zoom-to-cursor, Playtest
+// in-memory .spscene v2 snapshot & exact restore on Stop, Inspector
+// component add/remove, Tilemap rect/flood fill, directory scan + SPAK export,
+// Studio v2 desktop app lifecycle/check, zero heap leaks.
+// ============================================================================
+
+import "../../framework/framework.sph";
+import "../../studio/studio_app.sph";
+
+fn assert_true(cond: bool, msg: string, fails: *i32): void {
+    unsafe {
+        if (!cond) {
+            println(msg);
+            *fails = (*fails) + 1;
+        }
+    }
+}
+
+fn main(): i32 {
+    sph_mem_reset_stats();
+    mut fail_cnt: i32 = 0;
+    let fails: *i32 = &fail_cnt;
+
+    let app: *SpStudioApp = sp_studio_app_create(1280.0 as f32, 720.0 as f32);
+    unsafe {
+        let ecs_ptr: *SpEcsWorld = &((*(*app).world_rt).ecs);
+        let orig_cnt: i32 = sp_studio_hier_rebuild((*app).hier, ecs_ptr, sp_entity_null());
+        assert_true(orig_cnt >= 2, "FAIL: default studio scene entities", fails);
+
+        // 1. Add, Duplicate, Pick, Transform Drag
+        let ent: SpEntityId = sp_studio_hier_add_entity(ecs_ptr, "Hero", 100.0 as f32, 50.0 as f32);
+        let dup: SpEntityId = sp_studio_hier_duplicate(ecs_ptr, ent, "HeroDup");
+        assert_true(ent.index >= 0 && dup.index >= 0, "FAIL: hier add/dup", fails);
+        assert_true(sp_studio_inspect_add_component(ecs_ptr, ent, sp_comp_light()), "FAIL: add Light2D", fails);
+        assert_true(sp_studio_inspect_set_sprite_asset(ecs_ptr, ent, 1, "sprites/hero.bmp"), "FAIL: set sprite asset", fails);
+
+        sp_xform_sync_hierarchy(*ecs_ptr);
+        let picked: SpEntityId = sp_studio_pick_entity((*app).editor, ecs_ptr, 102.0 as f32, 52.0 as f32, 24.0 as f32);
+        assert_true(picked.index == ent.index, "FAIL: viewport pick entity", fails);
+
+        // Screen <-> World & Zoom to cursor
+        let wp: SpVec2 = sp_studio_screen_to_world((*app).editor, 500.0 as f32, 300.0 as f32, 224.0 as f32, 44.0 as f32, 792.0 as f32, 536.0 as f32);
+        let sp: SpVec2 = sp_studio_world_to_screen((*app).editor, wp.x, wp.y, 224.0 as f32, 44.0 as f32, 792.0 as f32, 536.0 as f32);
+        assert_true(sp_approx_eq(sp.x, 500.0 as f32, 0.1 as f32) && sp_approx_eq(sp.y, 300.0 as f32, 0.1 as f32), "FAIL: screen<->world roundtrip", fails);
+
+        sp_studio_zoom_at_cursor((*app).editor, 500.0 as f32, 300.0 as f32, 224.0 as f32, 44.0 as f32, 792.0 as f32, 536.0 as f32, 0.5 as f32);
+        let wp2: SpVec2 = sp_studio_screen_to_world((*app).editor, 500.0 as f32, 300.0 as f32, 224.0 as f32, 44.0 as f32, 792.0 as f32, 536.0 as f32);
+        assert_true(sp_approx_eq(wp2.x, wp.x, 0.2 as f32) && sp_approx_eq(wp2.y, wp.y, 0.2 as f32), "FAIL: zoom at cursor drift", fails);
+
+        // 2. Playtest Snapshot & Restore
+        assert_true(sp_studio_play_enter((*app).play, ecs_ptr), "FAIL: play enter snapshot", fails);
+        let xf_p: *SpTransformComp = sp_ecs_get_transform(*ecs_ptr, ent);
+        (*xf_p).local_x = 999.0 as f32;
+        sp_studio_app_update(app, 0.016 as f32);
+        assert_true(sp_studio_play_exit((*app).play, ecs_ptr), "FAIL: play exit restore", fails);
+        // After load_buffer, entity slots are repopulated cleanly from snapshot
+        let rest_cnt: i32 = sp_studio_hier_rebuild((*app).hier, ecs_ptr, sp_entity_null());
+        assert_true(rest_cnt == orig_cnt + 2, "FAIL: restored entity count mismatch", fails);
+        let rest_id: SpEntityId = sp_obj_find_by_name((*ecs_ptr).objects, "Hero");
+        let rest_xf: *SpTransformComp = sp_ecs_get_transform(*ecs_ptr, rest_id);
+        assert_true((rest_xf as i64) != (0 as i64), "FAIL: restored Hero missing", fails);
+        assert_true(sp_approx_eq((*rest_xf).local_x, 100.0 as f32, 0.1 as f32), "FAIL: snapshot restore pos mismatch", fails);
+
+        // 3. Remove component & delete entity
+        assert_true(sp_studio_inspect_remove_component(ecs_ptr, rest_id, sp_comp_light()), "FAIL: remove component", fails);
+        assert_true(sp_studio_hier_delete(ecs_ptr, rest_id), "FAIL: hier delete", fails);
+
+        // 4. Tilemap rect & flood fill
+        mut tm: SpTilemap = sp_tilemap_create(6, 6, 16, 16, 0, 4);
+        mut ted: SpStudioTileEditor = sp_studio_tile_ed_default();
+        ted.brush_tile = 3;
+        assert_true(sp_studio_tile_rect_fill(&ted, &tm, (*(*app).editor).cmd_stack, 0, 0, 2, 2) == 9, "FAIL: rect fill", fails);
+        ted.brush_tile = 7;
+        assert_true(sp_studio_tile_flood_fill(&ted, &tm, 4, 4) > 10, "FAIL: flood fill", fails);
+        sp_tilemap_destroy(tm);
+
+        // 5. Render Studio 2.0 shell + viewport
+        mut cvs: SpCanvas = sp_canvas_create_offscreen(1280, 720);
+        mut tmgr: SpTextureManager = sp_tex_mgr_create(8);
+        mut nav: SpNavGrid = sp_nav_grid_create(4, 4, 16.0 as f32);
+        mut cback = new SpCanvasBackend();
+        cback.state = sp_canvas_state_create(&cvs, &tmgr, 1280, 720);
+        cback.begin_frame(-14802904);
+        sp_studio_app_render(app, cback, &((*(*app).world_rt).phys), &nav);
+        cback.end_frame();
+        sp_canvas_state_destroy(cback.state);
+        sp_tex_mgr_destroy(tmgr);
+        sp_canvas_destroy(cvs);
+        sp_nav_grid_destroy(nav);
+
+        // 6. Asset Browser real HAL scan + PAK export
+        let tmp_dir_file: string = "bin/tests/studio_v2_asset.txt";
+        sph_file_write(tmp_dir_file, "STUDIO_V2_PAK_ASSET");
+        sp_ab_add_asset((*app).assets, sp_ab_kind_prefab(), "studio_v2_asset.txt", tmp_dir_file, 0, 0);
+        let pak_out: string = "bin/tests/studio_v2_export.sppak";
+        assert_true(sp_studio_project_export_pak((*app).assets, pak_out), "FAIL: studio export pak", fails);
+        sph_file_delete(tmp_dir_file);
+        sph_file_delete(pak_out);
+    }
+
+    sp_studio_app_destroy(app);
+
+    if (sph_alloc_count() != sph_free_count() || sph_current_bytes() != (0 as i64)) {
+        println("FAIL: memory leak detected in test_studio_v2!");
+        sph_mem_dump_leaks();
+        return 1;
+    }
+    if (fail_cnt > 0) { return 1; }
+    println("PASS: test_studio_v2 (hierarchy, pick/zoom, play snapshot restore, tile fill, pak export, zero leaks)");
+    return 0;
+}
+

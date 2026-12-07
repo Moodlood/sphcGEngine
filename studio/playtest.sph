@@ -12,6 +12,8 @@ import "../framework/math/color.sph";
 import "../framework/gfx/backend.sph";
 import "../framework/physics/world.sph";
 import "../framework/gameplay/nav.sph";
+import "../framework/scene/ecs.sph";
+import "../framework/scene/scene_io.sph";
 
 fn sp_play_edit(): i32    { return 0; }
 fn sp_play_running(): i32 { return 1; }
@@ -27,6 +29,8 @@ struct SpStudioPlayState {
     last_frame_ms: f32,
     draw_calls: i32,
     entity_count: i32,
+    has_snapshot: bool,
+    snapshot_buf: SpFmtBuf,
 }
 
 fn sp_studio_play_create(): *SpStudioPlayState {
@@ -36,6 +40,8 @@ fn sp_studio_play_create(): *SpStudioPlayState {
         (*ps).mode = sp_play_edit();
         (*ps).show_colliders = true;
         (*ps).show_nav_grid = false;
+        (*ps).has_snapshot = false;
+        (*ps).snapshot_buf = SpFmtBuf { ptr: 0 as *u8, len: 0 as i64, cap: 0 as i64 };
         return ps;
     }
 }
@@ -43,7 +49,65 @@ fn sp_studio_play_create(): *SpStudioPlayState {
 fn sp_studio_play_destroy(ps: *SpStudioPlayState): void {
     unsafe {
         if ((ps as i64) == (0 as i64)) { return; }
+        if ((*ps).has_snapshot) {
+            sp_fmt_destroy((*ps).snapshot_buf);
+            (*ps).has_snapshot = false;
+        }
         sph_free(ps as *void);
+    }
+}
+
+fn sp_studio_play_enter(ps: *SpStudioPlayState, ecs: *SpEcsWorld): bool {
+    unsafe {
+        if ((ps as i64) == (0 as i64) || (ecs as i64) == (0 as i64)) { return false; }
+        if ((*ps).has_snapshot) {
+            sp_fmt_destroy((*ps).snapshot_buf);
+            (*ps).has_snapshot = false;
+        }
+        (*ps).snapshot_buf = sp_fmt_create(2048 as i64);
+        if (!sp_scene_save_buffer(*ecs, "PlaySnapshot", (*ps).snapshot_buf)) {
+            sp_fmt_destroy((*ps).snapshot_buf);
+            (*ps).snapshot_buf = SpFmtBuf { ptr: 0 as *u8, len: 0 as i64, cap: 0 as i64 };
+            return false;
+        }
+        (*ps).has_snapshot = true;
+        (*ps).sim_time = 0.0 as f32;
+        (*ps).sim_frames = 0;
+        (*ps).step_pending = false;
+        (*ps).mode = sp_play_running();
+        return true;
+    }
+}
+
+fn sp_studio_play_exit(ps: *SpStudioPlayState, ecs: *SpEcsWorld): bool {
+    unsafe {
+        if ((ps as i64) == (0 as i64) || (ecs as i64) == (0 as i64)) { return false; }
+        mut ok: bool = false;
+        if ((*ps).has_snapshot) {
+            let tbl: *SpObjectTable = (*ecs).objects;
+            if ((tbl as i64) != (0 as i64)) {
+                mut si: i32 = 0;
+                while (si < (*tbl).high_water) {
+                    let eid: SpEntityId = sp_obj_slot_id(tbl, si);
+                    if (eid.index >= 0) {
+                        sp_ecs_destroy_entity(*ecs, eid);
+                    }
+                    si = si + 1;
+                }
+                sp_ecs_flush_destroyed(*ecs);
+            }
+            mut tmp_name: SpFmtBuf = sp_fmt_create(64 as i64);
+            ok = sp_scene_load_buffer(*ecs, (*ps).snapshot_buf, tmp_name);
+            sp_fmt_destroy(tmp_name);
+            sp_fmt_destroy((*ps).snapshot_buf);
+            (*ps).snapshot_buf = SpFmtBuf { ptr: 0 as *u8, len: 0 as i64, cap: 0 as i64 };
+            (*ps).has_snapshot = false;
+        }
+        (*ps).mode = sp_play_edit();
+        (*ps).sim_time = 0.0 as f32;
+        (*ps).sim_frames = 0;
+        (*ps).step_pending = false;
+        return ok;
     }
 }
 

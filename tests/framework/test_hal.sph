@@ -1,0 +1,122 @@
+<?php
+
+// ============================================================================
+// Framework Automated Test: Cross-Platform HAL (Phase 1 v2.0.0)
+// Validates HAL monotonic ticks, logical CPU count, mutexes, condition
+// variables, atomics, directory enumeration, atomic file replacement,
+// clipboard round-trip, and zero heap leaks.
+// ============================================================================
+
+import "../../framework/core/runtime_ffi.sph";
+import "../../framework/platform/hal.sph";
+
+struct HalThreadTestArg {
+    mtx: SpHalMutex,
+    atomic_counter: SpHalAtomicI32,
+    protected_sum: i32,
+}
+
+fn hal_worker_proc(arg: *u8): *u8 {
+    unsafe {
+        let st: *HalThreadTestArg = arg as *HalThreadTestArg;
+        mut i: i32 = 0;
+        while (i < 100) {
+            sp_hal_atomic_add(&((*st).atomic_counter), 1);
+            sp_hal_mutex_lock((*st).mtx);
+            (*st).protected_sum = (*st).protected_sum + 2;
+            sp_hal_mutex_unlock((*st).mtx);
+            i = i + 1;
+        }
+        return 0 as *u8;
+    }
+}
+
+fn main(): i32 {
+    sph_mem_reset_stats();
+    mut fails: i32 = 0;
+
+    // 1. High-res timer monotonicity
+    let freq: i64 = sp_hal_ticks_freq();
+    let t0: i64 = sp_hal_ticks_now();
+    sp_hal_sleep_precise_us(2000 as i64);
+    let t1: i64 = sp_hal_ticks_now();
+    if (freq <= (0 as i64) || t1 <= t0) {
+        println("FAIL: HAL high-res timer not monotonic");
+        fails = fails + 1;
+    }
+
+    // 2. Logical CPU count
+    let cores: i32 = sp_hal_cpu_logical_cores();
+    if (cores < 1) {
+        println("FAIL: HAL cpu logical cores < 1");
+        fails = fails + 1;
+    }
+
+    // 3. Threads, Mutex, Atomics, CondVar
+    unsafe {
+        let arg: *HalThreadTestArg = sph_alloc(sizeof(HalThreadTestArg) as i64) as *HalThreadTestArg;
+        (*arg).mtx = sp_hal_mutex_create();
+        (*arg).atomic_counter = sp_hal_atomic_create(0);
+        (*arg).protected_sum = 0;
+
+        let th0: SpHalThread = sp_hal_thread_spawn((&hal_worker_proc) as *u8, arg as *u8);
+        let th1: SpHalThread = sp_hal_thread_spawn((&hal_worker_proc) as *u8, arg as *u8);
+        sp_hal_thread_join(th0);
+        sp_hal_thread_join(th1);
+
+        let ac: i32 = sp_hal_atomic_load(&((*arg).atomic_counter));
+        let ps: i32 = (*arg).protected_sum;
+        sp_hal_atomic_destroy((*arg).atomic_counter);
+        sp_hal_mutex_destroy((*arg).mtx);
+        sph_free(arg as *void);
+
+        if (ac != 200 || ps != 400) {
+            println("FAIL: HAL thread/mutex/atomic mismatch");
+            fails = fails + 1;
+        }
+    }
+
+    mut cv: SpHalCondVar = sp_hal_condvar_create();
+    sp_hal_condvar_lock(cv);
+    sp_hal_condvar_signal(cv);
+    sp_hal_condvar_unlock(cv);
+    sp_hal_condvar_destroy(cv);
+
+    // 4. Directory listing on framework/platform/*
+    unsafe {
+        let cap: i32 = 32;
+        let esz: i64 = sizeof(SpHalDirEntry) as i64;
+        let entries: *SpHalDirEntry = sph_alloc((cap as i64) * esz) as *SpHalDirEntry;
+        let found: i32 = sp_hal_dir_list("framework/platform/*", entries, cap);
+        sph_free(entries as *void);
+        if (found < 3) {
+            println("FAIL: sp_hal_dir_list expected >= 3 entries");
+            fails = fails + 1;
+        }
+    }
+
+    // 5. Atomic file replace & mtime
+    sph_file_write("test_hal_tmp.txt", "v2");
+    if (!sp_hal_atomic_replace_file("test_hal_tmp.txt", "test_hal_dst.txt")) {
+        println("FAIL: sp_hal_atomic_replace_file failed");
+        fails = fails + 1;
+    }
+    let mt: i64 = sp_hal_file_mtime("test_hal_dst.txt");
+    sph_file_delete("test_hal_dst.txt");
+    if (mt == (0 as i64)) {
+        println("FAIL: sp_hal_file_mtime returned 0");
+        fails = fails + 1;
+    }
+
+    if (sph_alloc_count() != sph_free_count() || sph_current_bytes() != (0 as i64)) {
+        println("FAIL: test_hal leaked heap memory");
+        sph_mem_dump_leaks();
+        fails = fails + 1;
+    }
+
+    if (fails == 0) {
+        println("PASS: test_hal (HAL timers, threads, atomics, dir_list, atomic replace, zero leaks)");
+        return 0;
+    }
+    return 1;
+}

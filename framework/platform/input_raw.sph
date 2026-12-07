@@ -5,25 +5,29 @@
 // Uses compact scalar 256-bit key bitmasks (k0..k3) with zero heap allocations.
 // ============================================================================
 
-import "win32_ffi.sph";
+import "hal.sph";
 import "window.sph";
 import "../math/vec.sph";
 
 // Standard Virtual Key Codes
-fn sp_key_lbutton(): i32 { return 1; }
-fn sp_key_rbutton(): i32 { return 2; }
-fn sp_key_mbutton(): i32 { return 4; }
-fn sp_key_tab(): i32     { return 9; }
-fn sp_key_enter(): i32   { return 13; }
-fn sp_key_shift(): i32   { return 16; }
-fn sp_key_ctrl(): i32    { return 17; }
-fn sp_key_alt(): i32     { return 18; }
-fn sp_key_escape(): i32  { return 27; }
-fn sp_key_space(): i32   { return 32; }
-fn sp_key_left(): i32    { return 37; }
-fn sp_key_up(): i32      { return 38; }
-fn sp_key_right(): i32   { return 39; }
-fn sp_key_down(): i32    { return 40; }
+fn sp_key_lbutton(): i32   { return 1; }
+fn sp_key_rbutton(): i32   { return 2; }
+fn sp_key_mbutton(): i32   { return 4; }
+fn sp_key_backspace(): i32 { return 8; }
+fn sp_key_tab(): i32       { return 9; }
+fn sp_key_enter(): i32     { return 13; }
+fn sp_key_shift(): i32     { return 16; }
+fn sp_key_ctrl(): i32      { return 17; }
+fn sp_key_alt(): i32       { return 18; }
+fn sp_key_escape(): i32    { return 27; }
+fn sp_key_space(): i32     { return 32; }
+fn sp_key_home(): i32      { return 36; }
+fn sp_key_left(): i32      { return 37; }
+fn sp_key_up(): i32        { return 38; }
+fn sp_key_right(): i32     { return 39; }
+fn sp_key_down(): i32      { return 40; }
+fn sp_key_end(): i32       { return 35; }
+fn sp_key_delete(): i32    { return 46; }
 
 fn sp_key_0(): i32 { return 48; }
 fn sp_key_1(): i32 { return 49; }
@@ -37,13 +41,20 @@ fn sp_key_8(): i32 { return 56; }
 fn sp_key_9(): i32 { return 57; }
 
 fn sp_key_a(): i32 { return 65; }
+fn sp_key_b(): i32 { return 66; }
+fn sp_key_c(): i32 { return 67; }
 fn sp_key_d(): i32 { return 68; }
 fn sp_key_e(): i32 { return 69; }
+fn sp_key_f(): i32 { return 70; }
+fn sp_key_g(): i32 { return 71; }
 fn sp_key_l(): i32 { return 76; }
 fn sp_key_m(): i32 { return 77; }
+fn sp_key_q(): i32 { return 81; }
 fn sp_key_r(): i32 { return 82; }
 fn sp_key_s(): i32 { return 83; }
+fn sp_key_v(): i32 { return 86; }
 fn sp_key_w(): i32 { return 87; }
+fn sp_key_x(): i32 { return 88; }
 fn sp_key_y(): i32 { return 89; }
 fn sp_key_z(): i32 { return 90; }
 
@@ -57,6 +68,11 @@ struct SpRawInput {
     mouse_client_y: i32,
     mouse_x: i32,
     mouse_y: i32,
+    prev_mouse_x: i32,
+    prev_mouse_y: i32,
+    wheel_dy: f32,
+    char_queue: [i32; 16],
+    char_count: i32,
 }
 
 fn sp_raw_input_create(): SpRawInput {
@@ -67,12 +83,16 @@ fn sp_raw_input_create(): SpRawInput {
         mouse_client_y: 0,
         mouse_x: 0,
         mouse_y: 0,
+        prev_mouse_x: 0,
+        prev_mouse_y: 0,
+        wheel_dy: 0.0 as f32,
+        char_queue: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+        char_count: 0,
     };
 }
 
 fn sp_raw_key_poll_os(vk: i32): bool {
-    let state: i32 = GetAsyncKeyState(vk);
-    return (state & 32768) != 0;
+    return sp_hal_key_is_down(vk);
 }
 
 fn sp_raw_bit_check(w0: i64, w1: i64, w2: i64, w3: i64, vk: i32): bool {
@@ -114,6 +134,11 @@ fn sp_raw_input_poll(&inp: SpRawInput, win: SpWindow, canvas_handle: *void): voi
     inp.k2 = w2;
     inp.k3 = w3;
 
+    inp.prev_mouse_x = inp.mouse_x;
+    inp.prev_mouse_y = inp.mouse_y;
+    inp.wheel_dy = 0.0 as f32;
+    inp.char_count = 0;
+
     let client_pt: SpVec2i = sp_window_get_mouse_client(win);
     inp.mouse_client_x = client_pt.x;
     inp.mouse_client_y = client_pt.y;
@@ -122,13 +147,42 @@ fn sp_raw_input_poll(&inp: SpRawInput, win: SpWindow, canvas_handle: *void): voi
         if ((canvas_handle as i64) != (0 as i64)) {
             mut mx: i32 = client_pt.x;
             mut my: i32 = client_pt.y;
-            sph_canvas_map_mouse(canvas_handle, client_pt.x, client_pt.y, &mx, &my);
+            sp_hal_canvas_map_mouse(canvas_handle, client_pt.x, client_pt.y, &mx, &my);
             inp.mouse_x = mx;
             inp.mouse_y = my;
         } else {
             inp.mouse_x = client_pt.x;
             inp.mouse_y = client_pt.y;
         }
+    }
+
+    // Populate ASCII char_queue from newly pressed keys for TextInput widgets
+    let shift_held: bool = sp_raw_is_down(inp, sp_key_shift());
+    mut ch_vk: i32 = 32;
+    while (ch_vk <= 90 && inp.char_count < 16) {
+        if (sp_raw_just_pressed(inp, ch_vk)) {
+            mut out_ch: i32 = 0;
+            if (ch_vk == 32) { out_ch = 32; }
+            else if (ch_vk >= 48 && ch_vk <= 57) { out_ch = ch_vk; }
+            else if (ch_vk >= 65 && ch_vk <= 90) {
+                if (shift_held) { out_ch = ch_vk; }
+                else { out_ch = ch_vk + 32; }
+            }
+            if (out_ch != 0) {
+                inp.char_queue[inp.char_count] = out_ch;
+                inp.char_count = inp.char_count + 1;
+            }
+        }
+        ch_vk = ch_vk + 1;
+    }
+    if (inp.char_count < 16 && sp_raw_just_pressed(inp, 190)) { // '.'
+        inp.char_queue[inp.char_count] = 46;
+        inp.char_count = inp.char_count + 1;
+    }
+    if (inp.char_count < 16 && sp_raw_just_pressed(inp, 189)) { // '-' / '_'
+        if (shift_held) { inp.char_queue[inp.char_count] = 95; }
+        else { inp.char_queue[inp.char_count] = 45; }
+        inp.char_count = inp.char_count + 1;
     }
 }
 

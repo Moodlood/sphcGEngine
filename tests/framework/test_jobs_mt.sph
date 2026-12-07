@@ -1,0 +1,97 @@
+<?php
+
+// ============================================================================
+// Framework Automated Test: Multi-Threaded Job System (Phase 2 v2.0.0)
+// Validates sp_jobs_create_pool, sp_jobs_submit, sp_jobs_wait, and
+// sp_jobs_parallel_for across worker threads with zero data races or leaks.
+// ============================================================================
+
+import "../../framework/core/runtime_ffi.sph";
+import "../../framework/core/jobs.sph";
+
+class MtSquareTask implements SpRangeJobTask {
+    data: *i32,
+
+    fn run_range(start_idx: i32, end_idx: i32): void {
+        unsafe {
+            mut i: i32 = start_idx;
+            while (i < end_idx) {
+                let p: *i32 = (((this.data) as i64) + ((i as i64) * (4 as i64))) as *i32;
+                *p = i * i;
+                i = i + 1;
+            }
+        }
+    }
+}
+
+class MtCounterTask implements SpJobTask {
+    atomic_ptr: *SpHalAtomicI32,
+
+    fn run(arg: i32): void {
+        sp_hal_atomic_add(this.atomic_ptr, arg);
+    }
+}
+
+fn main(): i32 {
+    sph_mem_reset_stats();
+    mut fails: i32 = 0;
+
+    let js: *SpJobSystem = sp_jobs_create_pool(256, 4);
+
+    // 1. Test sp_jobs_submit + sp_jobs_wait with atomic counter
+    mut total_acc: SpHalAtomicI32 = sp_hal_atomic_create(0);
+    mut ct = new MtCounterTask();
+    ct.atomic_ptr = &total_acc;
+    mut ctr = SpJobCounter { pending: 0 };
+
+    mut k: i32 = 1;
+    while (k <= 50) {
+        sp_jobs_submit(js, ct, k, &ctr);
+        k = k + 1;
+    }
+    sp_jobs_wait(js, &ctr);
+    let got_sum: i32 = sp_hal_atomic_load(&total_acc);
+    sp_hal_atomic_destroy(total_acc);
+    if (got_sum != 1275) {
+        println("FAIL: MtCounterTask sum mismatch");
+        fails = fails + 1;
+    }
+
+    // 2. Test sp_jobs_parallel_for over 1024 elements
+    sp_jobs_reset(js);
+    unsafe {
+        let count: i32 = 1024;
+        let arr: *i32 = sph_alloc((count as i64) * (4 as i64)) as *i32;
+        memset(arr as *void, 0, (count as i64) * (4 as i64));
+        mut sq = new MtSquareTask();
+        sq.data = arr;
+        sp_jobs_parallel_for(js, count, 64, sq);
+
+        mut i: i32 = 0;
+        while (i < count) {
+            let v: i32 = *(((arr as i64) + ((i as i64) * (4 as i64))) as *i32);
+            if (v != (i * i)) {
+                println("FAIL: parallel_for element mismatch");
+                fails = fails + 1;
+                break;
+            }
+            i = i + 1;
+        }
+        sph_free(arr as *void);
+    }
+
+    sp_jobs_destroy(js);
+
+    if (sph_alloc_count() != sph_free_count() || sph_current_bytes() != (0 as i64)) {
+        println("FAIL: test_jobs_mt leaked heap memory");
+        sph_mem_dump_leaks();
+        fails = fails + 1;
+    }
+
+    if (fails == 0) {
+        println("PASS: test_jobs_mt (4-thread pool, submit/wait, parallel_for, zero leaks)");
+        return 0;
+    }
+    return 1;
+}
+

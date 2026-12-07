@@ -12,9 +12,11 @@
 // ============================================================================
 
 import "../core/runtime_ffi.sph";
-import "../platform/win32_ffi.sph";
+import "../core/jobs.sph";
+import "../platform/hal.sph";
 import "../gfx/texture_manager.sph";
 import "binary.sph";
+import "pak_archive.sph";
 import "image_decoders.sph";
 import "audio_decoder.sph";
 import "font_asset.sph";
@@ -87,6 +89,70 @@ struct SpAssetManager {
     frame_counter: i32,
 
     placeholder_img: SpDecodedImage,
+
+    mounted_pak: SpPakArchive,
+    has_pak: bool,
+    async_mutex: SpHalMutex,
+    async_runner: SpAsyncTexTask,
+}
+
+class SpAsyncTexTask implements SpJobTask {
+    mgr: *SpAssetManager;
+
+    fn run(slot_id: i32): void {
+        unsafe {
+            let m: *SpAssetManager = this.mgr;
+            if ((m as i64) == (0 as i64)) { return; }
+            if (slot_id < 0 || slot_id >= (*m).capacity) { return; }
+
+            sp_hal_mutex_lock((*m).async_mutex);
+            let ssz: i64 = sizeof(SpAssetSlot) as i64;
+            let sp: *SpAssetSlot = (((*m).slots as i64) + ((slot_id as i64) * ssz)) as *SpAssetSlot;
+            let expected_gen: i32 = (*sp).generation;
+            let path: string = sp_asset_path_from_bytes((*sp).path_bytes, (*sp).path_len);
+            mut vbuf: SpByteBuf = sp_asset_read_bytes_vfs(m, path);
+            sp_hal_mutex_unlock((*m).async_mutex);
+
+            let decoded: SpDecodedImage = sp_decode_image_bytes(&vbuf);
+            sp_byte_buf_destroy(vbuf);
+            if (!decoded.valid) { return; }
+
+            sp_hal_mutex_lock((*m).async_mutex);
+            if ((*sp).used && (*sp).generation == expected_gen) {
+                let ip: *SpDecodedImage = sph_alloc(sizeof(SpDecodedImage) as i64) as *SpDecodedImage;
+                memcpy(ip as *void, (&decoded) as *void, sizeof(SpDecodedImage) as i64);
+                (*sp).is_placeholder = false;
+                (*sp).payload = ip as *void;
+                (*sp).byte_size = decoded.byte_size;
+                (*m).total_bytes = (*m).total_bytes + decoded.byte_size;
+            } else {
+                mut tmp: SpDecodedImage = decoded;
+                sp_decoded_image_free(tmp);
+            }
+            sp_hal_mutex_unlock((*m).async_mutex);
+        }
+    }
+}
+
+fn sp_ascii_char_str(code: i32): string {
+    if (code < 32 || code > 126) { return "?"; }
+    let tbl: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    return sph_string_slice(tbl, (code - 32) as i64, 1 as i64);
+}
+
+fn sp_asset_path_from_bytes(path_bytes: *void, path_len: i32): string {
+    unsafe {
+        if ((path_bytes as i64) == (0 as i64)) { return ""; }
+    }
+    if (path_len <= 0) { return ""; }
+    mut out: string = "";
+    mut i: i32 = 0;
+    while (i < path_len) {
+        let b: i32 = sp_byte_get(path_bytes, i as i64);
+        out = out + sp_ascii_char_str(b);
+        i = i + 1;
+    }
+    return out;
 }
 
 // Normalize path ('\\' -> '/', lowercase ASCII, collapse "//") into dst_256 and return FNV-1a hash
@@ -142,16 +208,7 @@ fn sp_asset_paths_equal(a: *void, alen: i32, b: *void, blen: i32): bool {
 }
 
 fn sp_asset_get_mtime(path: string): i64 {
-    unsafe {
-        // WIN32_FILE_ATTRIBUTE_DATA = 36 bytes (10 x i32)
-        // ftLastWriteTime: dwLowDateTime at index 5 (offset 20), dwHighDateTime at index 6 (offset 24)
-        mut info: [i32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let ok: i32 = GetFileAttributesExA(path, 0, (&info[0]) as *void);
-        if (ok == 0) { return 0 as i64; }
-        let lo: i64 = (info[5] as i64) & (4294967295 as i64);
-        let hi: i64 = (info[6] as i64) & (4294967295 as i64);
-        return (hi << 32) | lo;
-    }
+    return sp_hal_file_mtime(path);
 }
 
 fn sp_asset_make_placeholder_img(): SpDecodedImage {
@@ -254,6 +311,8 @@ fn sp_asset_mgr_create(capacity: i32, budget_bytes: i64): SpAssetManager {
             i = i + 1;
         }
 
+        mut runner = new SpAsyncTexTask();
+        runner.mgr = 0 as *SpAssetManager;
         return SpAssetManager {
             capacity: cap,
             count: 0,
@@ -269,6 +328,10 @@ fn sp_asset_mgr_create(capacity: i32, budget_bytes: i64): SpAssetManager {
             poll_interval_frames: 30,
             frame_counter: 0,
             placeholder_img: sp_asset_make_placeholder_img(),
+            mounted_pak: sp_pak_empty(),
+            has_pak: false,
+            async_mutex: sp_hal_mutex_create(),
+            async_runner: runner,
         };
     }
 }
@@ -311,8 +374,45 @@ fn sp_asset_mgr_destroy(&mgr: SpAssetManager): void {
         if ((mgr.deferred as i64) != (0 as i64)) { sph_free(mgr.deferred as *void); mgr.deferred = 0 as *SpAssetDeferredFree; }
     }
     sp_decoded_image_free(mgr.placeholder_img);
+    if (mgr.has_pak) {
+        sp_pak_close(mgr.mounted_pak);
+        mgr.has_pak = false;
+    }
+    sp_hal_mutex_destroy(mgr.async_mutex);
     mgr.count = 0;
     mgr.total_bytes = 0 as i64;
+}
+
+fn sp_asset_mgr_mount_pak(mgr: *SpAssetManager, pak_path: string): bool {
+    unsafe {
+        if ((mgr as i64) == (0 as i64)) { return false; }
+        if ((*mgr).has_pak) {
+            sp_pak_close((*mgr).mounted_pak);
+            (*mgr).has_pak = false;
+        }
+        mut pak: SpPakArchive = sp_pak_open(pak_path);
+        if (!pak.valid) { return false; }
+        (*mgr).mounted_pak = pak;
+        (*mgr).has_pak = true;
+        return true;
+    }
+}
+
+fn sp_asset_read_bytes_vfs(mgr: *SpAssetManager, path: string): SpByteBuf {
+    if (sph_file_exists(path) != 0) {
+        return sp_byte_buf_from_file(path);
+    }
+    unsafe {
+        if ((mgr as i64) != (0 as i64)) {
+            if ((*mgr).has_pak) {
+                mut out: SpByteBuf = sp_byte_buf_empty();
+                if (sp_pak_read_entry(&((*mgr).mounted_pak), path, &out)) {
+                    return out;
+                }
+            }
+        }
+    }
+    return sp_byte_buf_empty();
 }
 
 fn sp_asset_get_slot(mgr: *SpAssetManager, h: SpAssetHandle): *SpAssetSlot {
@@ -475,7 +575,9 @@ fn sp_asset_load_texture(mgr: *SpAssetManager, path: string): SpAssetHandle {
         let sp: *SpAssetSlot = sp_asset_alloc_slot(mgr, path, sp_asset_texture());
         if ((sp as i64) == (0 as i64)) { return sp_asset_handle_null(); }
 
-        let decoded: SpDecodedImage = sp_decode_image_file(path);
+        mut vbuf: SpByteBuf = sp_asset_read_bytes_vfs(mgr, path);
+        let decoded: SpDecodedImage = sp_decode_image_bytes(&vbuf);
+        sp_byte_buf_destroy(vbuf);
         if (!decoded.valid) {
             (*sp).is_placeholder = true;
             (*sp).payload = (&((*mgr).placeholder_img)) as *void;
@@ -502,7 +604,9 @@ fn sp_asset_load_audio(mgr: *SpAssetManager, path: string): SpAssetHandle {
         let sp: *SpAssetSlot = sp_asset_alloc_slot(mgr, path, sp_asset_audio());
         if ((sp as i64) == (0 as i64)) { return sp_asset_handle_null(); }
 
-        let decoded: SpDecodedAudio = sp_decode_audio_file(path);
+        mut vbuf: SpByteBuf = sp_asset_read_bytes_vfs(mgr, path);
+        let decoded: SpDecodedAudio = sp_decode_audio_buf(&vbuf);
+        sp_byte_buf_destroy(vbuf);
         let ap: *SpDecodedAudio = sph_alloc(sizeof(SpDecodedAudio) as i64) as *SpDecodedAudio;
         memcpy(ap as *void, (&decoded) as *void, sizeof(SpDecodedAudio) as i64);
         (*sp).payload = ap as *void;
@@ -523,7 +627,7 @@ fn sp_asset_load_anim_def(mgr: *SpAssetManager, path: string): SpAssetHandle {
         let sp: *SpAssetSlot = sp_asset_alloc_slot(mgr, path, sp_asset_anim());
         if ((sp as i64) == (0 as i64)) { return sp_asset_handle_null(); }
 
-        mut buf: SpByteBuf = sp_byte_buf_from_file(path);
+        mut buf: SpByteBuf = sp_asset_read_bytes_vfs(mgr, path);
         let anim: SpAnimDefAsset = sp_anim_def_parse(&buf);
         sp_byte_buf_destroy(buf);
 
@@ -547,7 +651,7 @@ fn sp_asset_load_text(mgr: *SpAssetManager, path: string): SpAssetHandle {
         let sp: *SpAssetSlot = sp_asset_alloc_slot(mgr, path, sp_asset_text());
         if ((sp as i64) == (0 as i64)) { return sp_asset_handle_null(); }
 
-        let buf: SpByteBuf = sp_byte_buf_from_file(path);
+        let buf: SpByteBuf = sp_asset_read_bytes_vfs(mgr, path);
         let bp: *SpByteBuf = sph_alloc(sizeof(SpByteBuf) as i64) as *SpByteBuf;
         memcpy(bp as *void, (&buf) as *void, sizeof(SpByteBuf) as i64);
         (*sp).payload = bp as *void;
@@ -678,6 +782,47 @@ fn sp_asset_poll_hot_reload(mgr: *SpAssetManager, watched_handle: SpAssetHandle,
             return 1;
         }
         return 0;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// v2.0.0: Path lookup & Async Job-Pooled Texture Loading
+// ----------------------------------------------------------------------------
+
+fn sp_asset_mgr_get_path_or_default(mgr: *SpAssetManager, h: SpAssetHandle, fallback: string): string {
+    let sp: *SpAssetSlot = sp_asset_get_slot(mgr, h);
+    unsafe {
+        if ((sp as i64) == (0 as i64)) { return fallback; }
+        if ((*sp).path_len <= 0) { return fallback; }
+        return sp_asset_path_from_bytes((*sp).path_bytes, (*sp).path_len);
+    }
+}
+
+fn sp_asset_load_texture_async(mgr: *SpAssetManager, jobs: *SpJobSystem, path: string, counter: *SpJobCounter): SpAssetHandle {
+    let slot1: i32 = sp_asset_find_slot_by_path(mgr, path, sp_asset_texture());
+    if (slot1 > 0) {
+        let existing: SpAssetHandle = sp_asset_handle_from_slot1(mgr, slot1);
+        sp_asset_retain(mgr, existing);
+        return existing;
+    }
+    unsafe {
+        let sp: *SpAssetSlot = sp_asset_alloc_slot(mgr, path, sp_asset_texture());
+        if ((sp as i64) == (0 as i64)) { return sp_asset_handle_null(); }
+        (*sp).is_placeholder = true;
+        (*sp).payload = (&((*mgr).placeholder_img)) as *void;
+        (*sp).byte_size = 0 as i64;
+        let h = SpAssetHandle { id: (*sp).id, generation: (*sp).generation, kind: sp_asset_texture() };
+
+        sp_hal_mutex_lock((*mgr).async_mutex);
+        (*mgr).async_runner.mgr = mgr;
+        sp_hal_mutex_unlock((*mgr).async_mutex);
+
+        if ((jobs as i64) != (0 as i64)) {
+            sp_jobs_submit(jobs, (*mgr).async_runner, (*sp).id, counter);
+        } else {
+            (*mgr).async_runner.run((*sp).id);
+        }
+        return h;
     }
 }
 

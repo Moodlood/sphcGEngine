@@ -8,7 +8,7 @@
 
 import "runtime_ffi.sph";
 import "fmt.sph";
-import "../platform/win32_ffi.sph";
+import "../platform/hal.sph";
 
 fn sp_crash_handler_proc(exc_info: *void): i32 {
     unsafe {
@@ -23,7 +23,7 @@ fn sp_crash_handler_proc(exc_info: *void): i32 {
 
 fn sp_crash_install_handler(): void {
     unsafe {
-        SetUnhandledExceptionFilter((&sp_crash_handler_proc) as *void);
+        sp_hal_crash_install((&sp_crash_handler_proc) as *void);
     }
 }
 

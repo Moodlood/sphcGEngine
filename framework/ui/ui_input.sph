@@ -8,6 +8,8 @@
 
 import "../core/runtime_ffi.sph";
 import "../math/scalar.sph";
+import "../platform/hal.sph";
+import "../platform/input_raw.sph";
 import "../scene/object.sph";
 import "../scene/events.sph";
 import "ui_theme.sph";
@@ -98,7 +100,7 @@ fn sp_ui_process_mouse(ctx: *SpUiContext, ms: *SpUiMouseState): void {
                 mut guard: i32 = 0;
                 while (cur_idx > 0 && guard < 16) {
                     let cp: *SpUiNode = (((*ctx).nodes as i64) + (((cur_idx - 1) as i64) * nsz)) as *SpUiNode;
-                    if ((*cp).kind == sp_ui_scroll()) {
+                    if ((*cp).kind == sp_ui_scroll() || (*cp).kind == sp_ui_treeview()) {
                         let max_sc: f32 = sp_max_f32(0.0 as f32, (*cp).content_h - (*cp).calc_h);
                         (*cp).scroll_y = sp_clamp_f32((*cp).scroll_y - (*ms).wheel_dy * (24.0 as f32), 0.0 as f32, max_sc);
                         break;
@@ -126,16 +128,36 @@ fn sp_ui_process_mouse(ctx: *SpUiContext, ms: *SpUiMouseState): void {
             }
         }
 
-        // Slider continuous drag
+        // Slider / SplitPane / Numeric continuous drag
         if ((*ms).down && (*ctx).pressed_idx > 0) {
             let pid = SpUiId { index: (*ctx).pressed_idx, generation: (*ctx).pressed_gen };
             let pnode: *SpUiNode = sp_ui_get_node(ctx, pid);
-            if ((pnode as i64) != (0 as i64) && (*pnode).kind == sp_ui_slider() && (*pnode).calc_w > (1.0 as f32)) {
-                let t: f32 = sp_clamp01(((*ms).x - (*pnode).calc_x) / (*pnode).calc_w);
-                let new_v: f32 = sp_lerp((*pnode).min_val, (*pnode).max_val, t);
-                if (!sp_approx_eq(new_v, (*pnode).value, 0.0001 as f32)) {
-                    (*pnode).value = new_v;
-                    sp_ui_emit_event(ctx, sp_ev_ui_change(), pid, new_v);
+            if ((pnode as i64) != (0 as i64)) {
+                if ((*pnode).kind == sp_ui_slider() && (*pnode).calc_w > (1.0 as f32)) {
+                    let t: f32 = sp_clamp01(((*ms).x - (*pnode).calc_x) / (*pnode).calc_w);
+                    let new_v: f32 = sp_lerp((*pnode).min_val, (*pnode).max_val, t);
+                    if (!sp_approx_eq(new_v, (*pnode).value, 0.0001 as f32)) {
+                        (*pnode).value = new_v;
+                        sp_ui_emit_event(ctx, sp_ev_ui_change(), pid, new_v);
+                    }
+                } else if ((*pnode).kind == sp_ui_splitpane()) {
+                    mut nr: f32 = (*pnode).value;
+                    if ((*pnode).grid_cols == 0 && (*pnode).calc_w > (10.0 as f32)) {
+                        nr = sp_clamp_f32(((*ms).x - (*pnode).calc_x) / (*pnode).calc_w, (*pnode).min_val, (*pnode).max_val);
+                    } else if ((*pnode).grid_cols != 0 && (*pnode).calc_h > (10.0 as f32)) {
+                        nr = sp_clamp_f32(((*ms).y - (*pnode).calc_y) / (*pnode).calc_h, (*pnode).min_val, (*pnode).max_val);
+                    }
+                    if (!sp_approx_eq(nr, (*pnode).value, 0.0005 as f32)) {
+                        (*pnode).value = nr;
+                        sp_ui_emit_event(ctx, sp_ev_ui_change(), pid, nr);
+                    }
+                } else if ((*pnode).kind == sp_ui_numeric() && (*pnode).calc_w > (1.0 as f32)) {
+                    let t: f32 = sp_clamp01(((*ms).x - (*pnode).calc_x) / (*pnode).calc_w);
+                    let new_v: f32 = sp_lerp((*pnode).min_val, (*pnode).max_val, t);
+                    if (!sp_approx_eq(new_v, (*pnode).value, 0.0001 as f32)) {
+                        (*pnode).value = new_v;
+                        sp_ui_emit_event(ctx, sp_ev_ui_change(), pid, new_v);
+                    }
                 }
             }
         }
@@ -158,6 +180,14 @@ fn sp_ui_process_mouse(ctx: *SpUiContext, ms: *SpUiMouseState): void {
                             (*pnode).selected_idx = ((*pnode).selected_idx + 1) % (*pnode).option_count;
                             sp_ui_emit_event(ctx, sp_ev_ui_change(), hit, (*pnode).selected_idx as f32);
                         }
+                    } else if ((*pnode).kind == sp_ui_tabbar() && (*pnode).option_count > 0 && (*pnode).calc_w > (1.0 as f32)) {
+                        let frac: f32 = sp_clamp01(((*ms).x - (*pnode).calc_x) / (*pnode).calc_w);
+                        let ti: i32 = sp_clamp_i32((frac * ((*pnode).option_count as f32)) as i32, 0, (*pnode).option_count - 1);
+                        (*pnode).selected_idx = ti;
+                        sp_ui_emit_event(ctx, sp_ev_ui_change(), hit, ti as f32);
+                    } else if ((*pnode).kind == sp_ui_treeview()) {
+                        (*pnode).expanded = !(*pnode).expanded;
+                        sp_ui_emit_event(ctx, sp_ev_ui_click(), hit, 0.0 as f32);
                     }
                     // Bubble click event up parent chain
                     mut cur_idx: i32 = (*pnode).index;
@@ -255,6 +285,118 @@ fn sp_ui_text_select_all(ctx: *SpUiContext, id: SpUiId): void {
         (*np).sel_start = 0;
         (*np).sel_end = (*np).text_len;
         (*np).cursor_pos = (*np).text_len;
+    }
+}
+
+fn sp_ui_text_delete(ctx: *SpUiContext, id: SpUiId): void {
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) == (0 as i64)) { return; }
+        if ((*np).kind != sp_ui_textinput()) { return; }
+        let pos: i32 = (*np).cursor_pos;
+        if (pos < 0 || pos >= (*np).text_len) { return; }
+        mut i: i32 = pos;
+        while (i < (*np).text_len - 1) {
+            sp_byte_set((*np).text_buf, i as i64, sp_byte_get((*np).text_buf, (i + 1) as i64));
+            i = i + 1;
+        }
+        (*np).text_len = (*np).text_len - 1;
+        sp_byte_set((*np).text_buf, (*np).text_len as i64, 0);
+    }
+}
+
+fn sp_ui_text_move_cursor(ctx: *SpUiContext, id: SpUiId, delta: i32): void {
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) == (0 as i64)) { return; }
+        (*np).cursor_pos = sp_clamp_i32((*np).cursor_pos + delta, 0, (*np).text_len);
+    }
+}
+
+fn sp_ui_text_home_end(ctx: *SpUiContext, id: SpUiId, to_end: bool): void {
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) == (0 as i64)) { return; }
+        if (to_end) { (*np).cursor_pos = (*np).text_len; }
+        else { (*np).cursor_pos = 0; }
+    }
+}
+
+fn sp_ui_ascii_tbl_char(code: i32): string {
+    if (code < 32 || code > 126) { return " "; }
+    let tbl: string = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    return sph_string_slice(tbl, (code - 32) as i64, 1 as i64);
+}
+
+fn sp_ui_text_copy_clipboard(ctx: *SpUiContext, id: SpUiId): bool {
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) == (0 as i64)) { return false; }
+        if ((*np).text_len <= 0 || ((*np).text_buf as i64) == (0 as i64)) { return false; }
+        mut s: string = "";
+        mut i: i32 = 0;
+        while (i < (*np).text_len) {
+            s = s + sp_ui_ascii_tbl_char(sp_byte_get((*np).text_buf, i as i64));
+            i = i + 1;
+        }
+        return sp_hal_clipboard_set(s);
+    }
+}
+
+fn sp_ui_text_paste_clipboard(ctx: *SpUiContext, id: SpUiId): i32 {
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) == (0 as i64)) { return 0; }
+        if ((*np).kind != sp_ui_textinput()) { return 0; }
+        let buf: *void = sph_alloc(128 as i64);
+        let n: i32 = sp_hal_clipboard_get(buf, 127);
+        mut pasted: i32 = 0;
+        mut i: i32 = 0;
+        while (i < n) {
+            let ch: i32 = sp_byte_get(buf, i as i64);
+            if (ch >= 32 && ch <= 126) {
+                sp_ui_text_insert_char(ctx, id, ch);
+                pasted = pasted + 1;
+            }
+            i = i + 1;
+        }
+        sph_free(buf);
+        return pasted;
+    }
+}
+
+fn sp_ui_process_keyboard(ctx: *SpUiContext, raw: *SpRawInput): void {
+    unsafe {
+        if ((ctx as i64) == (0 as i64) || (raw as i64) == (0 as i64)) { return; }
+        if (sp_raw_just_pressed(*raw, 9)) { // Tab focus cycle
+            mut dir: i32 = 1;
+            if (sp_raw_is_down(*raw, 16)) { dir = -1; }
+            sp_ui_focus_next(ctx, dir);
+        }
+        if ((*ctx).focused_idx <= 0) { return; }
+        let fid = SpUiId { index: (*ctx).focused_idx, generation: (*ctx).focused_gen };
+        let np: *SpUiNode = sp_ui_get_node(ctx, fid);
+        if ((np as i64) == (0 as i64)) { return; }
+
+        if ((*np).kind == sp_ui_textinput()) {
+            let ctrl_down: bool = sp_raw_is_down(*raw, 17);
+            if (ctrl_down && sp_raw_just_pressed(*raw, 65)) { sp_ui_text_select_all(ctx, fid); return; }
+            if (ctrl_down && sp_raw_just_pressed(*raw, 67)) { sp_ui_text_copy_clipboard(ctx, fid); return; }
+            if (ctrl_down && sp_raw_just_pressed(*raw, 86)) { sp_ui_text_paste_clipboard(ctx, fid); return; }
+
+            if (sp_raw_just_pressed(*raw, 8))  { sp_ui_text_backspace(ctx, fid); }
+            if (sp_raw_just_pressed(*raw, 46)) { sp_ui_text_delete(ctx, fid); }
+            if (sp_raw_just_pressed(*raw, 37)) { sp_ui_text_move_cursor(ctx, fid, -1); }
+            if (sp_raw_just_pressed(*raw, 39)) { sp_ui_text_move_cursor(ctx, fid, 1); }
+            if (sp_raw_just_pressed(*raw, 36)) { sp_ui_text_home_end(ctx, fid, false); }
+            if (sp_raw_just_pressed(*raw, 35)) { sp_ui_text_home_end(ctx, fid, true); }
+
+            mut qi: i32 = 0;
+            while (qi < (*raw).char_count && qi < 16) {
+                sp_ui_text_insert_char(ctx, fid, (*raw).char_queue[qi]);
+                qi = qi + 1;
+            }
+        }
     }
 }
 

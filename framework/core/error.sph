@@ -6,26 +6,43 @@
 
 import "runtime_ffi.sph";
 
-fn sp_err_ok(): i32                { return 0; }
-fn sp_err_invalid_config(): i32    { return 1; }
-fn sp_err_invalid_argument(): i32  { return 2; }
-fn sp_err_not_found(): i32         { return 3; }
-fn sp_err_io_failed(): i32         { return 4; }
-fn sp_err_platform_failed(): i32   { return 5; }
-fn sp_err_render_failed(): i32     { return 6; }
-fn sp_err_audio_failed(): i32      { return 7; }
-fn sp_err_out_of_memory(): i32     { return 8; }
-fn sp_err_capacity_exceeded(): i32 { return 9; }
-fn sp_err_unsupported(): i32       { return 10; }
-fn sp_err_internal(): i32          { return 11; }
+enum SpErrCode {
+    Ok,
+    InvalidConfig,
+    InvalidArgument,
+    NotFound,
+    IoFailed,
+    PlatformFailed,
+    RenderFailed,
+    AudioFailed,
+    OutOfMemory,
+    CapacityExceeded,
+    Unsupported,
+    DecodeFailed,
+    Internal,
+}
+
+fn sp_err_ok(): SpErrCode                { return SpErrCode::Ok; }
+fn sp_err_invalid_config(): SpErrCode    { return SpErrCode::InvalidConfig; }
+fn sp_err_invalid_argument(): SpErrCode  { return SpErrCode::InvalidArgument; }
+fn sp_err_not_found(): SpErrCode         { return SpErrCode::NotFound; }
+fn sp_err_io_failed(): SpErrCode         { return SpErrCode::IoFailed; }
+fn sp_err_platform_failed(): SpErrCode   { return SpErrCode::PlatformFailed; }
+fn sp_err_render_failed(): SpErrCode     { return SpErrCode::RenderFailed; }
+fn sp_err_audio_failed(): SpErrCode      { return SpErrCode::AudioFailed; }
+fn sp_err_out_of_memory(): SpErrCode     { return SpErrCode::OutOfMemory; }
+fn sp_err_capacity_exceeded(): SpErrCode { return SpErrCode::CapacityExceeded; }
+fn sp_err_unsupported(): SpErrCode       { return SpErrCode::Unsupported; }
+fn sp_err_decode_failed(): SpErrCode     { return SpErrCode::DecodeFailed; }
+fn sp_err_internal(): SpErrCode          { return SpErrCode::Internal; }
 
 struct SpError {
-    code: i32,
+    code: SpErrCode,
     subsystem: string,
     message: string,
 }
 
-fn sp_error_make(code: i32, subsystem: string, message: string): SpError {
+fn sp_error_make(code: SpErrCode, subsystem: string, message: string): SpError {
     return SpError {
         code: code,
         subsystem: subsystem,
@@ -33,18 +50,19 @@ fn sp_error_make(code: i32, subsystem: string, message: string): SpError {
     };
 }
 
-fn sp_error_code_name(code: i32): string {
-    if (code == sp_err_ok())                { return "OK"; }
-    if (code == sp_err_invalid_config())    { return "INVALID_CONFIG"; }
-    if (code == sp_err_invalid_argument())  { return "INVALID_ARGUMENT"; }
-    if (code == sp_err_not_found())         { return "NOT_FOUND"; }
-    if (code == sp_err_io_failed())         { return "IO_FAILED"; }
-    if (code == sp_err_platform_failed())   { return "PLATFORM_FAILED"; }
-    if (code == sp_err_render_failed())     { return "RENDER_FAILED"; }
-    if (code == sp_err_audio_failed())      { return "AUDIO_FAILED"; }
-    if (code == sp_err_out_of_memory())     { return "OUT_OF_MEMORY"; }
-    if (code == sp_err_capacity_exceeded()) { return "CAPACITY_EXCEEDED"; }
-    if (code == sp_err_unsupported())       { return "UNSUPPORTED"; }
+fn sp_error_code_name(code: SpErrCode): string {
+    if (code == SpErrCode::Ok)               { return "OK"; }
+    if (code == SpErrCode::InvalidConfig)    { return "INVALID_CONFIG"; }
+    if (code == SpErrCode::InvalidArgument)  { return "INVALID_ARGUMENT"; }
+    if (code == SpErrCode::NotFound)         { return "NOT_FOUND"; }
+    if (code == SpErrCode::IoFailed)         { return "IO_FAILED"; }
+    if (code == SpErrCode::PlatformFailed)   { return "PLATFORM_FAILED"; }
+    if (code == SpErrCode::RenderFailed)     { return "RENDER_FAILED"; }
+    if (code == SpErrCode::AudioFailed)      { return "AUDIO_FAILED"; }
+    if (code == SpErrCode::OutOfMemory)      { return "OUT_OF_MEMORY"; }
+    if (code == SpErrCode::CapacityExceeded) { return "CAPACITY_EXCEEDED"; }
+    if (code == SpErrCode::Unsupported)      { return "UNSUPPORTED"; }
+    if (code == SpErrCode::DecodeFailed)     { return "DECODE_FAILED"; }
     return "INTERNAL";
 }
 

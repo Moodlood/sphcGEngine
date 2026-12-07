@@ -8,7 +8,7 @@
 import "../math/vec.sph";
 import "../math/geom.sph";
 
-// Win32 Timing, Console & Input (kernel32 / user32)
+// Win32 Timing, Console, Input, Sync, Filesystem & Process (kernel32 / user32)
 extern "C" fn QueryPerformanceCounter(lpPerformanceCount: *i64): i32;
 extern "C" fn QueryPerformanceFrequency(lpFrequency: *i64): i32;
 extern "C" fn Sleep(dwMilliseconds: i32): void;
@@ -18,6 +18,7 @@ extern "C" fn GetCursorPos(lpPoint: *SpVec2i): i32;
 extern "C" fn ScreenToClient(hwnd: *void, lpPoint: *SpVec2i): i32;
 extern "C" fn GetClientRect(hwnd: *void, lpRect: *SpRecti): i32;
 extern "C" fn LoadLibraryA(lpLibFileName: string): *void;
+extern "C" fn GetModuleHandleA(lpModuleName: string): *void;
 extern "C" fn FreeLibrary(hLibModule: *void): i32;
 extern "C" fn GetProcAddress(hModule: *void, lpProcName: string): *void;
 extern "C" fn VirtualAlloc(lpAddress: *void, dwSize: i64, flAllocationType: i32, flProtect: i32): *void;
@@ -26,6 +27,35 @@ extern "C" fn VirtualFree(lpAddress: *void, dwSize: i64, dwFreeType: i32): i32;
 extern "C" fn GetFileAttributesExA(lpFileName: string, fInfoLevelId: i32, lpFileInformation: *void): i32;
 extern "C" fn MoveFileExA(lpExistingFileName: string, lpNewFileName: string, dwFlags: i32): i32;
 extern "C" fn SetUnhandledExceptionFilter(lpTopLevelExceptionFilter: *void): *void;
+extern "C" fn GetSystemInfo(lpSystemInfo: *void): void;
+extern "C" fn InitializeCriticalSection(lpCriticalSection: *void): void;
+extern "C" fn EnterCriticalSection(lpCriticalSection: *void): void;
+extern "C" fn LeaveCriticalSection(lpCriticalSection: *void): void;
+extern "C" fn DeleteCriticalSection(lpCriticalSection: *void): void;
+extern "C" fn InitializeConditionVariable(ConditionVariable: *void): void;
+extern "C" fn SleepConditionVariableCS(ConditionVariable: *void, CriticalSection: *void, dwMilliseconds: i32): i32;
+extern "C" fn WakeConditionVariable(ConditionVariable: *void): void;
+extern "C" fn WakeAllConditionVariable(ConditionVariable: *void): void;
+extern "C" fn FindFirstFileA(lpFileName: string, lpFindFileData: *void): *void;
+extern "C" fn FindNextFileA(hFindFile: *void, lpFindFileData: *void): i32;
+extern "C" fn FindClose(hFindFile: *void): i32;
+extern "C" fn CreateDirectoryA(lpPathName: string, lpSecurityAttributes: *void): i32;
+extern "C" fn CreateProcessA(lpApplicationName: *void, lpCommandLine: *u8, lpProcessAttributes: *void, lpThreadAttributes: *void, bInheritHandles: i32, dwCreationFlags: i32, lpEnvironment: *void, lpCurrentDirectory: *void, lpStartupInfo: *void, lpProcessInformation: *void): i32;
+extern "C" fn WaitForSingleObject(hHandle: *void, dwMilliseconds: i32): i32;
+extern "C" fn GetExitCodeProcess(hProcess: *void, lpExitCode: *i32): i32;
+extern "C" fn CloseHandle(hObject: *void): i32;
+extern "C" fn OpenClipboard(hWndNewOwner: *void): i32;
+extern "C" fn CloseClipboard(): i32;
+extern "C" fn EmptyClipboard(): i32;
+extern "C" fn GetClipboardData(uFormat: i32): *void;
+extern "C" fn SetClipboardData(uFormat: i32, hMem: *void): *void;
+extern "C" fn GlobalAlloc(uFlags: i32, dwBytes: i64): *void;
+extern "C" fn GlobalLock(hMem: *void): *void;
+extern "C" fn GlobalUnlock(hMem: *void): i32;
+extern "C" fn LoadCursorA(hInstance: *void, lpCursorName: *void): *void;
+extern "C" fn SetCursor(hCursor: *void): *void;
+extern "C" fn timeBeginPeriod(uPeriod: i32): i32;
+extern "C" fn timeEndPeriod(uPeriod: i32): i32;
 
 // Native Win32 Window & DIB Canvas Compatibility Layer (libsph_gui.a)
 extern "C" fn sph_gui_window_create(title: string, width: i32, height: i32): *void;

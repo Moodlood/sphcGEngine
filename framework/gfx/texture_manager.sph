@@ -7,7 +7,7 @@
 // ============================================================================
 
 import "../core/runtime_ffi.sph";
-import "../platform/win32_ffi.sph";
+import "../platform/hal.sph";
 import "texture.sph";
 
 fn sp_tex_filter_nearest(): i32 { return 0; }
@@ -92,7 +92,7 @@ fn sp_tex_mgr_entry_free_gl(ep: *SpTextureEntry): void {
     unsafe {
         if ((*ep).gl_tex_id > 0) {
             mut tid: i32 = (*ep).gl_tex_id;
-            glDeleteTextures(1, &tid);
+            sp_hal_gl_delete_textures(1, &tid);
             (*ep).gl_tex_id = 0;
         }
         if (((*ep).gl_pixels as i64) != (0 as i64)) {
@@ -335,7 +335,7 @@ fn sp_tex_mgr_sync_gl(mgr: SpTextureManager, tex_id: i32): i32 {
         }
         if ((*ep).gl_tex_id == 0) {
             mut gid: i32 = 0;
-            glGenTextures(1, &gid);
+            sp_hal_gl_gen_textures(1, &gid);
             (*ep).gl_tex_id = gid;
             (*ep).gl_dirty = true;
         }
@@ -347,22 +347,22 @@ fn sp_tex_mgr_sync_gl(mgr: SpTextureManager, tex_id: i32): i32 {
             }
             sp_tex_convert_argb_to_gl_rgba((*ep).pixels, (*ep).gl_pixels, count);
 
-            glBindTexture(3553, (*ep).gl_tex_id); // GL_TEXTURE_2D
+            sp_hal_gl_bind_texture(3553, (*ep).gl_tex_id); // GL_TEXTURE_2D
             // GL_TEXTURE_MIN_FILTER=10241, GL_TEXTURE_MAG_FILTER=10240, NEAREST=9728, LINEAR=9729
             mut gl_filt: i32 = 9728;
             if ((*ep).filter == sp_tex_filter_linear()) { gl_filt = 9729; }
-            glTexParameteri(3553, 10241, gl_filt);
-            glTexParameteri(3553, 10240, gl_filt);
+            sp_hal_gl_tex_param_i(3553, 10241, gl_filt);
+            sp_hal_gl_tex_param_i(3553, 10240, gl_filt);
 
             // GL_TEXTURE_WRAP_S=10242, GL_TEXTURE_WRAP_T=10243, CLAMP=10496, REPEAT=10497
             mut gl_wrap: i32 = 10496;
             if ((*ep).wrap == sp_tex_wrap_repeat()) { gl_wrap = 10497; }
-            glTexParameteri(3553, 10242, gl_wrap);
-            glTexParameteri(3553, 10243, gl_wrap);
+            sp_hal_gl_tex_param_i(3553, 10242, gl_wrap);
+            sp_hal_gl_tex_param_i(3553, 10243, gl_wrap);
 
             // GL_RGBA=6408, GL_UNSIGNED_BYTE=5121
-            glPixelStorei(3317, 4); // GL_UNPACK_ALIGNMENT
-            glTexImage2D(3553, 0, 6408, (*ep).width, (*ep).height, 0, 6408, 5121, (*ep).gl_pixels as *void);
+            sp_hal_gl_pixel_store_i(3317, 4); // GL_UNPACK_ALIGNMENT
+            sp_hal_gl_tex_image_2d(3553, 0, 6408, (*ep).width, (*ep).height, 0, 6408, 5121, (*ep).gl_pixels as *void);
             (*ep).gl_dirty = false;
         }
         return (*ep).gl_tex_id;
@@ -444,7 +444,7 @@ fn sp_tex_mgr_sync_gl_p(mgr: *SpTextureManager, tex_id: i32): i32 {
         }
         if ((*ep).gl_tex_id == 0) {
             mut gid: i32 = 0;
-            glGenTextures(1, &gid);
+            sp_hal_gl_gen_textures(1, &gid);
             (*ep).gl_tex_id = gid;
             (*ep).gl_dirty = true;
         }
@@ -455,17 +455,17 @@ fn sp_tex_mgr_sync_gl_p(mgr: *SpTextureManager, tex_id: i32): i32 {
                 (*ep).gl_pixels = sph_alloc(bytes) as *i32;
             }
             sp_tex_convert_argb_to_gl_rgba((*ep).pixels, (*ep).gl_pixels, count);
-            glBindTexture(3553, (*ep).gl_tex_id);
+            sp_hal_gl_bind_texture(3553, (*ep).gl_tex_id);
             mut gl_filt: i32 = 9728;
             if ((*ep).filter == sp_tex_filter_linear()) { gl_filt = 9729; }
-            glTexParameteri(3553, 10241, gl_filt);
-            glTexParameteri(3553, 10240, gl_filt);
+            sp_hal_gl_tex_param_i(3553, 10241, gl_filt);
+            sp_hal_gl_tex_param_i(3553, 10240, gl_filt);
             mut gl_wrap: i32 = 10496;
             if ((*ep).wrap == sp_tex_wrap_repeat()) { gl_wrap = 10497; }
-            glTexParameteri(3553, 10242, gl_wrap);
-            glTexParameteri(3553, 10243, gl_wrap);
-            glPixelStorei(3317, 4);
-            glTexImage2D(3553, 0, 6408, (*ep).width, (*ep).height, 0, 6408, 5121, (*ep).gl_pixels as *void);
+            sp_hal_gl_tex_param_i(3553, 10242, gl_wrap);
+            sp_hal_gl_tex_param_i(3553, 10243, gl_wrap);
+            sp_hal_gl_pixel_store_i(3317, 4);
+            sp_hal_gl_tex_image_2d(3553, 0, 6408, (*ep).width, (*ep).height, 0, 6408, 5121, (*ep).gl_pixels as *void);
             (*ep).gl_dirty = false;
         }
         return (*ep).gl_tex_id;

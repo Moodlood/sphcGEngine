@@ -1,0 +1,112 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Engine v2.0.0 - Extended Editor & Game UI Widgets
+// Conveniences for SplitPane, TabBar, TreeView, NumericField, MenuBar,
+// ColorSwatch, and ModalDialog built cleanly on SpUiNode.
+// ============================================================================
+
+import "ui_theme.sph";
+import "ui_tree.sph";
+
+fn sp_ui_make_splitpane(ctx: *SpUiContext, parent: SpUiId, vertical: bool, ratio: f32, w: f32, h: f32): SpUiId {
+    let id: SpUiId = sp_ui_create_widget(ctx, sp_ui_splitpane(), parent);
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) != (0 as i64)) {
+            if (vertical) { (*np).grid_cols = 1; } else { (*np).grid_cols = 0; }
+            (*np).value = ratio;
+            (*np).w = w;
+            (*np).h = h;
+        }
+    }
+    return id;
+}
+
+fn sp_ui_make_tabbar(ctx: *SpUiContext, parent: SpUiId, label: string, tab_count: i32, w: f32, h: f32): SpUiId {
+    let id: SpUiId = sp_ui_create_widget(ctx, sp_ui_tabbar(), parent);
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) != (0 as i64)) {
+            (*np).option_count = tab_count;
+            (*np).selected_idx = 0;
+            (*np).w = w;
+            (*np).h = h;
+        }
+    }
+    sp_ui_set_text(ctx, id, label);
+    return id;
+}
+
+fn sp_ui_make_treeview(ctx: *SpUiContext, parent: SpUiId, w: f32, h: f32): SpUiId {
+    let id: SpUiId = sp_ui_create_widget(ctx, sp_ui_treeview(), parent);
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) != (0 as i64)) {
+            (*np).w = w;
+            (*np).h = h;
+            (*np).spacing = 2.0 as f32;
+            (*np).pad_l = 4.0 as f32;
+            (*np).pad_t = 4.0 as f32;
+        }
+    }
+    return id;
+}
+
+fn sp_ui_make_numeric(ctx: *SpUiContext, parent: SpUiId, label: string, val: f32, min_v: f32, max_v: f32, w: f32, h: f32): SpUiId {
+    let id: SpUiId = sp_ui_create_widget(ctx, sp_ui_numeric(), parent);
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) != (0 as i64)) {
+            (*np).value = val;
+            (*np).min_val = min_v;
+            (*np).max_val = max_v;
+            (*np).w = w;
+            (*np).h = h;
+        }
+    }
+    sp_ui_set_text(ctx, id, label);
+    return id;
+}
+
+fn sp_ui_make_menubar(ctx: *SpUiContext, parent: SpUiId, title: string, w: f32, h: f32): SpUiId {
+    let id: SpUiId = sp_ui_create_widget(ctx, sp_ui_menubar(), parent);
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) != (0 as i64)) {
+            (*np).w = w;
+            (*np).h = h;
+        }
+    }
+    sp_ui_set_text(ctx, id, title);
+    return id;
+}
+
+fn sp_ui_make_colorswatch(ctx: *SpUiContext, parent: SpUiId, argb: i32, w: f32, h: f32): SpUiId {
+    let id: SpUiId = sp_ui_create_widget(ctx, sp_ui_colorswatch(), parent);
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) != (0 as i64)) {
+            (*np).custom_bg = argb;
+            (*np).w = w;
+            (*np).h = h;
+        }
+    }
+    return id;
+}
+
+fn sp_ui_make_modal(ctx: *SpUiContext, parent: SpUiId, title: string, w: f32, h: f32): SpUiId {
+    let id: SpUiId = sp_ui_create_widget(ctx, sp_ui_modal(), parent);
+    let np: *SpUiNode = sp_ui_get_node(ctx, id);
+    unsafe {
+        if ((np as i64) != (0 as i64)) {
+            (*np).anchor = sp_anchor_mc();
+            (*np).w = w;
+            (*np).h = h;
+            (*np).z_order = 100;
+        }
+    }
+    sp_ui_set_text(ctx, id, title);
+    return id;
+}
+

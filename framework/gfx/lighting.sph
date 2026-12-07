@@ -9,7 +9,6 @@
 import "../core/runtime_ffi.sph";
 import "../math/scalar.sph";
 import "../math/simd.sph";
-import "../world/tile_grid.sph";
 import "canvas.sph";
 import "texture.sph";
 
@@ -373,10 +372,20 @@ struct SpLightRay {
 }
 
 struct SpOcclusionGrid {
-    grid: *SpTileGrid,
+    tiles: *i32,
+    cols: i32,
+    rows: i32,
+    tile_size: i32,
     solid_min: i32,
     solid_max: i32,
     layer_mask: i32,
+}
+
+fn sp_occlusion_from_raw(tiles: *i32, cols: i32, rows: i32, tile_size: i32, solid_min: i32, solid_max: i32, layer_mask: i32): SpOcclusionGrid {
+    return SpOcclusionGrid {
+        tiles: tiles, cols: cols, rows: rows, tile_size: tile_size,
+        solid_min: solid_min, solid_max: solid_max, layer_mask: layer_mask,
+    };
 }
 
 struct SpNormalSurface {
@@ -387,14 +396,16 @@ struct SpNormalSurface {
 
 fn sp_light_ray_visible(occ: *SpOcclusionGrid, ray: *SpLightRay): bool {
     unsafe {
-        if ((occ as i64) == (0 as i64) || (ray as i64) == (0 as i64) || ((*occ).grid as i64) == (0 as i64)) {
+        if ((occ as i64) == (0 as i64) || (ray as i64) == (0 as i64)) {
             return true;
         }
-        let g: *SpTileGrid = (*occ).grid;
-        let ts: i32 = (*g).tile_size;
-        let cols: i32 = (*g).cols;
-        let rows: i32 = (*g).rows;
-        let tiles: *i32 = (*g).tiles;
+        if (((*occ).tiles as i64) == (0 as i64) || (*occ).tile_size <= 0) {
+            return true;
+        }
+        let ts: i32 = (*occ).tile_size;
+        let cols: i32 = (*occ).cols;
+        let rows: i32 = (*occ).rows;
+        let tiles: *i32 = (*occ).tiles;
 
         let dx: f32 = (*ray).px - (*ray).lx;
         let dy: f32 = (*ray).py - (*ray).ly;

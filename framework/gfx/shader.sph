@@ -1,16 +1,15 @@
 <?php
 
 // ============================================================================
-// SantientPHP 2D Game Framework - OpenGL 2.0+ Extension & Shader Manager
-// Dynamically loads GL 2.0+ shader procedures via wglGetProcAddress using a
-// W^X Win64 call-arg dispatch stub (zero compiler or libsph_gui.a edits),
-// validates GLSL syntax/compile/link logs, and caches compiled programs.
+// SantientPHP 2D Game Framework v2.0.0 - OpenGL 2.0/3.3+ Extension & Shaders
+// Dynamically loads GLSL shader, VBO/VAO/EBO, FBO, multi-texture, and uniform
+// procedures via HAL using W^X Win64 ABI forwarders (GPR6 & XMM float args).
 // ============================================================================
 
 import "../core/runtime_ffi.sph";
 import "../core/error.sph";
 import "../core/fmt.sph";
-import "../platform/win32_ffi.sph";
+import "../platform/hal.sph";
 
 #[repr(C)]
 struct SpGlCallArgs {
@@ -22,23 +21,59 @@ struct SpGlCallArgs {
     ret: i64,
 }
 
-// 1-arg interface guarantees <= 2 GPR args (rcx=this, rdx=args) on Win64
+#[repr(C)]
+struct SpGlCallArgs6 {
+    fn_ptr: *void,
+    a0: i64,
+    a1: i64,
+    a2: i64,
+    a3: i64,
+    a4: i64,
+    a5: i64,
+    ret: i64,
+}
+
+#[repr(C)]
+struct SpGlFloatArgs {
+    fn_ptr: *void,
+    loc: i64,
+    f0: f32,
+    f1: f32,
+    f2: f32,
+    f3: f32,
+}
+
 interface SpNativeStub {
     fn invoke(args: *SpGlCallArgs): void;
 }
 
+interface SpNativeStub6 {
+    fn invoke6(args: *SpGlCallArgs6): void;
+}
+
+interface SpNativeStubFlt {
+    fn invokef(args: *SpGlFloatArgs): void;
+}
+
 struct SpGlExt {
     supported: bool,
+    vbo_supported: bool,
+    fbo_supported: bool,
+
     stub_mem: *void,
     stub_vtable: *void,
+    stub6_mem: *void,
+    stub6_vtable: *void,
+    stubf_mem: *void,
+    stubf_vtable: *void,
 
+    // Shader & Program APIs (GL 2.0+)
     p_create_shader: *void,
     p_shader_source: *void,
     p_compile_shader: *void,
     p_get_shaderiv: *void,
     p_get_shader_log: *void,
     p_delete_shader: *void,
-
     p_create_program: *void,
     p_attach_shader: *void,
     p_link_program: *void,
@@ -47,50 +82,67 @@ struct SpGlExt {
     p_use_program: *void,
     p_delete_program: *void,
     p_get_uniform_loc: *void,
+    p_get_attrib_loc: *void,
+    p_bind_attrib_loc: *void,
     p_uniform_1i: *void,
     p_uniform_1f: *void,
+    p_uniform_2f: *void,
+    p_uniform_4f: *void,
+    p_uniform_1iv: *void,
+    p_uniform_mat4fv: *void,
+
+    // VBO / VAO / Vertex Attributes / Multi-Texture
+    p_gen_buffers: *void,
+    p_delete_buffers: *void,
+    p_bind_buffer: *void,
+    p_buffer_data: *void,
+    p_buffer_sub_data: *void,
+    p_enable_attrib: *void,
+    p_disable_attrib: *void,
+    p_vertex_attrib_ptr: *void,
+    p_active_texture: *void,
+    p_draw_elements: *void,
+
+    // Framebuffer Object (FBO)
+    p_gen_framebuffers: *void,
+    p_delete_framebuffers: *void,
+    p_bind_framebuffer: *void,
+    p_framebuffer_tex2d: *void,
+    p_check_fbo_status: *void,
 }
 
 fn sp_gl_ext_null(): SpGlExt {
     unsafe {
         return SpGlExt {
             supported: false,
-            stub_mem: 0 as *void,
-            stub_vtable: 0 as *void,
+            vbo_supported: false,
+            fbo_supported: false,
+            stub_mem: 0 as *void, stub_vtable: 0 as *void,
+            stub6_mem: 0 as *void, stub6_vtable: 0 as *void,
+            stubf_mem: 0 as *void, stubf_vtable: 0 as *void,
             p_create_shader: 0 as *void, p_shader_source: 0 as *void, p_compile_shader: 0 as *void,
             p_get_shaderiv: 0 as *void, p_get_shader_log: 0 as *void, p_delete_shader: 0 as *void,
             p_create_program: 0 as *void, p_attach_shader: 0 as *void, p_link_program: 0 as *void,
             p_get_programiv: 0 as *void, p_get_program_log: 0 as *void, p_use_program: 0 as *void,
-            p_delete_program: 0 as *void, p_get_uniform_loc: 0 as *void,
-            p_uniform_1i: 0 as *void, p_uniform_1f: 0 as *void,
+            p_delete_program: 0 as *void, p_get_uniform_loc: 0 as *void, p_get_attrib_loc: 0 as *void, p_bind_attrib_loc: 0 as *void,
+            p_uniform_1i: 0 as *void, p_uniform_1f: 0 as *void, p_uniform_2f: 0 as *void,
+            p_uniform_4f: 0 as *void, p_uniform_1iv: 0 as *void, p_uniform_mat4fv: 0 as *void,
+            p_gen_buffers: 0 as *void, p_delete_buffers: 0 as *void, p_bind_buffer: 0 as *void,
+            p_buffer_data: 0 as *void, p_buffer_sub_data: 0 as *void, p_enable_attrib: 0 as *void,
+            p_disable_attrib: 0 as *void, p_vertex_attrib_ptr: 0 as *void, p_active_texture: 0 as *void,
+            p_draw_elements: 0 as *void,
+            p_gen_framebuffers: 0 as *void, p_delete_framebuffers: 0 as *void,
+            p_bind_framebuffer: 0 as *void, p_framebuffer_tex2d: 0 as *void,
+            p_check_fbo_status: 0 as *void,
         };
     }
 }
 
-// Emits a minimal W^X Win64 ABI forwarder:
-//   input: rcx = unused this, rdx = *SpGlCallArgs
-//   saves rdx on stack, loads fn_ptr into rax and (a0,a1,a2,a3) into (rcx,rdx,r8,r9),
-//   allocates 32-byte shadow space, calls rax, stores rax -> [saved_args+40].
 fn sp_gl_ext_alloc_stub(&out_mem: *void, &out_vt: *void): bool {
     unsafe {
-        // MEM_COMMIT|MEM_RESERVE = 0x3000 (12288), PAGE_READWRITE = 4, PAGE_EXECUTE_READ = 0x20 (32)
-        let mem: *void = VirtualAlloc(0 as *void, 64 as i64, 12288, 4);
+        let mem: *void = sp_hal_exec_alloc(64 as i64);
         if ((mem as i64) == (0 as i64)) { return false; }
 
-        // Machine code bytes (Win64):
-        // 53                   push rbx
-        // 48 83 EC 20          sub rsp, 32
-        // 48 89 D3             mov rbx, rdx
-        // 48 8B 03             mov rax, [rbx]
-        // 48 8B 4B 08          mov rcx, [rbx+8]
-        // 48 8B 53 10          mov rdx, [rbx+16]
-        // 4C 8B 43 18          mov r8,  [rbx+24]
-        // 4C 8B 4B 20          mov r9,  [rbx+32]
-        // FF D0                call rax
-        // 48 89 43 28          mov [rbx+40], rax
-        // 48 83 C4 20          add rsp, 32
-        // 5B                   pop rbx
-        // C3                   ret
         sp_byte_set(mem, 0 as i64, 83);
         sp_byte_set(mem, 1 as i64, 72); sp_byte_set(mem, 2 as i64, 131); sp_byte_set(mem, 3 as i64, 236); sp_byte_set(mem, 4 as i64, 32);
         sp_byte_set(mem, 5 as i64, 72); sp_byte_set(mem, 6 as i64, 137); sp_byte_set(mem, 7 as i64, 211);
@@ -105,9 +157,85 @@ fn sp_gl_ext_alloc_stub(&out_mem: *void, &out_vt: *void): bool {
         sp_byte_set(mem, 37 as i64, 91);
         sp_byte_set(mem, 38 as i64, 195);
 
-        mut old_prot: i32 = 0;
-        if (VirtualProtect(mem, 64 as i64, 32, &old_prot) == 0) {
-            VirtualFree(mem, 0 as i64, 32768);
+        if (!sp_hal_exec_protect(mem, 64 as i64)) {
+            sp_hal_exec_free(mem);
+            return false;
+        }
+        let vt: *void = sph_alloc(8 as i64);
+        *(vt as *i64) = mem as i64;
+        out_mem = mem;
+        out_vt = vt;
+        return true;
+    }
+}
+
+fn sp_gl_ext_alloc_stub6(&out_mem: *void, &out_vt: *void): bool {
+    unsafe {
+        let mem: *void = sp_hal_exec_alloc(96 as i64);
+        if ((mem as i64) == (0 as i64)) { return false; }
+
+        // 53; 48 83 EC 30; 48 89 D3;
+        // 48 8B 43 28; 48 89 44 24 20;
+        // 48 8B 43 30; 48 89 44 24 28;
+        // 48 8B 03; 48 8B 4B 08; 48 8B 53 10; 4C 8B 43 18; 4C 8B 4B 20;
+        // FF D0; 48 89 43 38; 48 83 C4 30; 5B; C3
+        mut p: i64 = 0 as i64;
+        sp_byte_set(mem, p, 83); p = p + 1;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 131); sp_byte_set(mem, p + 2, 236); sp_byte_set(mem, p + 3, 48); p = p + 4;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 137); sp_byte_set(mem, p + 2, 211); p = p + 3;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 67); sp_byte_set(mem, p + 3, 40); p = p + 4;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 137); sp_byte_set(mem, p + 2, 68); sp_byte_set(mem, p + 3, 36); sp_byte_set(mem, p + 4, 32); p = p + 5;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 67); sp_byte_set(mem, p + 3, 48); p = p + 4;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 137); sp_byte_set(mem, p + 2, 68); sp_byte_set(mem, p + 3, 36); sp_byte_set(mem, p + 4, 40); p = p + 5;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 3); p = p + 3;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 75); sp_byte_set(mem, p + 3, 8); p = p + 4;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 83); sp_byte_set(mem, p + 3, 16); p = p + 4;
+        sp_byte_set(mem, p, 76); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 67); sp_byte_set(mem, p + 3, 24); p = p + 4;
+        sp_byte_set(mem, p, 76); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 75); sp_byte_set(mem, p + 3, 32); p = p + 4;
+        sp_byte_set(mem, p, 255); sp_byte_set(mem, p + 1, 208); p = p + 2;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 137); sp_byte_set(mem, p + 2, 67); sp_byte_set(mem, p + 3, 56); p = p + 4;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 131); sp_byte_set(mem, p + 2, 196); sp_byte_set(mem, p + 3, 48); p = p + 4;
+        sp_byte_set(mem, p, 91); sp_byte_set(mem, p + 1, 195);
+
+        if (!sp_hal_exec_protect(mem, 96 as i64)) {
+            sp_hal_exec_free(mem);
+            return false;
+        }
+        let vt: *void = sph_alloc(8 as i64);
+        *(vt as *i64) = mem as i64;
+        out_mem = mem;
+        out_vt = vt;
+        return true;
+    }
+}
+
+fn sp_gl_ext_alloc_stubf(&out_mem: *void, &out_vt: *void): bool {
+    unsafe {
+        let mem: *void = sp_hal_exec_alloc(96 as i64);
+        if ((mem as i64) == (0 as i64)) { return false; }
+
+        // 53; 48 83 EC 30; 48 89 D3;
+        // 8B 43 1C; 89 44 24 20;
+        // 48 8B 03; 48 8B 4B 08;
+        // F3 0F 10 4B 10; F3 0F 10 53 14; F3 0F 10 5B 18;
+        // FF D0; 48 83 C4 30; 5B; C3
+        mut p: i64 = 0 as i64;
+        sp_byte_set(mem, p, 83); p = p + 1;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 131); sp_byte_set(mem, p + 2, 236); sp_byte_set(mem, p + 3, 48); p = p + 4;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 137); sp_byte_set(mem, p + 2, 211); p = p + 3;
+        sp_byte_set(mem, p, 139); sp_byte_set(mem, p + 1, 67); sp_byte_set(mem, p + 2, 28); p = p + 3;
+        sp_byte_set(mem, p, 137); sp_byte_set(mem, p + 1, 68); sp_byte_set(mem, p + 2, 36); sp_byte_set(mem, p + 3, 32); p = p + 4;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 3); p = p + 3;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 139); sp_byte_set(mem, p + 2, 75); sp_byte_set(mem, p + 3, 8); p = p + 4;
+        sp_byte_set(mem, p, 243); sp_byte_set(mem, p + 1, 15); sp_byte_set(mem, p + 2, 16); sp_byte_set(mem, p + 3, 75); sp_byte_set(mem, p + 4, 16); p = p + 5;
+        sp_byte_set(mem, p, 243); sp_byte_set(mem, p + 1, 15); sp_byte_set(mem, p + 2, 16); sp_byte_set(mem, p + 3, 83); sp_byte_set(mem, p + 4, 20); p = p + 5;
+        sp_byte_set(mem, p, 243); sp_byte_set(mem, p + 1, 15); sp_byte_set(mem, p + 2, 16); sp_byte_set(mem, p + 3, 91); sp_byte_set(mem, p + 4, 24); p = p + 5;
+        sp_byte_set(mem, p, 255); sp_byte_set(mem, p + 1, 208); p = p + 2;
+        sp_byte_set(mem, p, 72); sp_byte_set(mem, p + 1, 131); sp_byte_set(mem, p + 2, 196); sp_byte_set(mem, p + 3, 48); p = p + 4;
+        sp_byte_set(mem, p, 91); sp_byte_set(mem, p + 1, 195);
+
+        if (!sp_hal_exec_protect(mem, 96 as i64)) {
+            sp_hal_exec_free(mem);
             return false;
         }
         let vt: *void = sph_alloc(8 as i64);
@@ -131,47 +259,122 @@ fn sp_gl_ext_call(ext: SpGlExt, fn_ptr: *void, a0: i64, a1: i64, a2: i64, a3: i6
     }
 }
 
+fn sp_gl_ext_call6(ext: SpGlExt, fn_ptr: *void, a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64): i64 {
+    unsafe {
+        if (!ext.supported || (fn_ptr as i64) == (0 as i64) || (ext.stub6_vtable as i64) == (0 as i64)) {
+            return 0 as i64;
+        }
+        mut args = SpGlCallArgs6 {
+            fn_ptr: fn_ptr, a0: a0, a1: a1, a2: a2, a3: a3, a4: a4, a5: a5, ret: 0 as i64,
+        };
+        mut fat: [i64; 2] = [0 as i64, ext.stub6_vtable as i64];
+        let stub_ptr: *SpNativeStub6 = (&fat) as *SpNativeStub6;
+        (*stub_ptr).invoke6(&args);
+        return args.ret;
+    }
+}
+
+fn sp_gl_ext_call_flt(ext: SpGlExt, fn_ptr: *void, loc: i64, f0: f32, f1: f32, f2: f32, f3: f32): void {
+    unsafe {
+        if (!ext.supported || (fn_ptr as i64) == (0 as i64) || (ext.stubf_vtable as i64) == (0 as i64)) {
+            return;
+        }
+        mut args = SpGlFloatArgs {
+            fn_ptr: fn_ptr, loc: loc, f0: f0, f1: f1, f2: f2, f3: f3,
+        };
+        mut fat: [i64; 2] = [0 as i64, ext.stubf_vtable as i64];
+        let stub_ptr: *SpNativeStubFlt = (&fat) as *SpNativeStubFlt;
+        (*stub_ptr).invokef(&args);
+    }
+}
+
 fn sp_gl_ext_probe(): SpGlExt {
     mut ext: SpGlExt = sp_gl_ext_null();
-    let cs: *void = wglGetProcAddress("glCreateShader");
+    let cs: *void = sp_hal_gl_get_proc("glCreateShader");
     unsafe {
-        if ((cs as i64) == (0 as i64)) {
-            return ext;
-        }
+        if ((cs as i64) == (0 as i64)) { return ext; }
         mut mem: *void = 0 as *void;
         mut vt: *void = 0 as *void;
-        if (!sp_gl_ext_alloc_stub(mem, vt)) {
-            return ext;
-        }
-        ext.stub_mem = mem;
-        ext.stub_vtable = vt;
-        ext.p_create_shader  = cs;
-        ext.p_shader_source  = wglGetProcAddress("glShaderSource");
-        ext.p_compile_shader = wglGetProcAddress("glCompileShader");
-        ext.p_get_shaderiv   = wglGetProcAddress("glGetShaderiv");
-        ext.p_get_shader_log = wglGetProcAddress("glGetShaderInfoLog");
-        ext.p_delete_shader  = wglGetProcAddress("glDeleteShader");
+        if (!sp_gl_ext_alloc_stub(mem, vt)) { return ext; }
 
-        ext.p_create_program = wglGetProcAddress("glCreateProgram");
-        ext.p_attach_shader  = wglGetProcAddress("glAttachShader");
-        ext.p_link_program   = wglGetProcAddress("glLinkProgram");
-        ext.p_get_programiv  = wglGetProcAddress("glGetProgramiv");
-        ext.p_get_program_log = wglGetProcAddress("glGetProgramInfoLog");
-        ext.p_use_program    = wglGetProcAddress("glUseProgram");
-        ext.p_delete_program = wglGetProcAddress("glDeleteProgram");
-        ext.p_get_uniform_loc = wglGetProcAddress("glGetUniformLocation");
-        ext.p_uniform_1i     = wglGetProcAddress("glUniform1i");
-        ext.p_uniform_1f     = wglGetProcAddress("glUniform1f");
+        mut mem6: *void = 0 as *void;
+        mut vt6: *void = 0 as *void;
+        sp_gl_ext_alloc_stub6(mem6, vt6);
+
+        mut memf: *void = 0 as *void;
+        mut vtf: *void = 0 as *void;
+        sp_gl_ext_alloc_stubf(memf, vtf);
+
+        ext.stub_mem = mem; ext.stub_vtable = vt;
+        ext.stub6_mem = mem6; ext.stub6_vtable = vt6;
+        ext.stubf_mem = memf; ext.stubf_vtable = vtf;
+
+        ext.p_create_shader  = cs;
+        ext.p_shader_source  = sp_hal_gl_get_proc("glShaderSource");
+        ext.p_compile_shader = sp_hal_gl_get_proc("glCompileShader");
+        ext.p_get_shaderiv   = sp_hal_gl_get_proc("glGetShaderiv");
+        ext.p_get_shader_log = sp_hal_gl_get_proc("glGetShaderInfoLog");
+        ext.p_delete_shader  = sp_hal_gl_get_proc("glDeleteShader");
+
+        ext.p_create_program  = sp_hal_gl_get_proc("glCreateProgram");
+        ext.p_attach_shader   = sp_hal_gl_get_proc("glAttachShader");
+        ext.p_link_program    = sp_hal_gl_get_proc("glLinkProgram");
+        ext.p_get_programiv   = sp_hal_gl_get_proc("glGetProgramiv");
+        ext.p_get_program_log = sp_hal_gl_get_proc("glGetProgramInfoLog");
+        ext.p_use_program     = sp_hal_gl_get_proc("glUseProgram");
+        ext.p_delete_program  = sp_hal_gl_get_proc("glDeleteProgram");
+        ext.p_get_uniform_loc = sp_hal_gl_get_proc("glGetUniformLocation");
+        ext.p_get_attrib_loc  = sp_hal_gl_get_proc("glGetAttribLocation");
+        ext.p_bind_attrib_loc = sp_hal_gl_get_proc("glBindAttribLocation");
+        ext.p_uniform_1i      = sp_hal_gl_get_proc("glUniform1i");
+        ext.p_uniform_1f      = sp_hal_gl_get_proc("glUniform1f");
+        ext.p_uniform_2f      = sp_hal_gl_get_proc("glUniform2f");
+        ext.p_uniform_4f      = sp_hal_gl_get_proc("glUniform4f");
+        ext.p_uniform_1iv     = sp_hal_gl_get_proc("glUniform1iv");
+        ext.p_uniform_mat4fv  = sp_hal_gl_get_proc("glUniformMatrix4fv");
+
+        ext.p_gen_buffers       = sp_hal_gl_get_proc("glGenBuffers");
+        ext.p_delete_buffers    = sp_hal_gl_get_proc("glDeleteBuffers");
+        ext.p_bind_buffer       = sp_hal_gl_get_proc("glBindBuffer");
+        ext.p_buffer_data       = sp_hal_gl_get_proc("glBufferData");
+        ext.p_buffer_sub_data   = sp_hal_gl_get_proc("glBufferSubData");
+        ext.p_enable_attrib     = sp_hal_gl_get_proc("glEnableVertexAttribArray");
+        ext.p_disable_attrib    = sp_hal_gl_get_proc("glDisableVertexAttribArray");
+        ext.p_vertex_attrib_ptr = sp_hal_gl_get_proc("glVertexAttribPointer");
+        ext.p_active_texture    = sp_hal_gl_get_proc("glActiveTexture");
+        ext.p_draw_elements     = sp_hal_gl_get_proc("glDrawElements");
+
+        ext.p_gen_framebuffers    = sp_hal_gl_get_proc("glGenFramebuffers");
+        ext.p_delete_framebuffers = sp_hal_gl_get_proc("glDeleteFramebuffers");
+        ext.p_bind_framebuffer    = sp_hal_gl_get_proc("glBindFramebuffer");
+        ext.p_framebuffer_tex2d   = sp_hal_gl_get_proc("glFramebufferTexture2D");
+        ext.p_check_fbo_status    = sp_hal_gl_get_proc("glCheckFramebufferStatus");
 
         ext.supported = ((ext.p_create_program as i64) != (0 as i64))
                      && ((ext.p_compile_shader as i64) != (0 as i64))
                      && ((ext.p_link_program as i64) != (0 as i64))
                      && ((ext.p_use_program as i64) != (0 as i64));
+
+        ext.vbo_supported = ext.supported
+                         && ((ext.p_gen_buffers as i64) != (0 as i64))
+                         && ((ext.p_bind_buffer as i64) != (0 as i64))
+                         && ((ext.p_buffer_data as i64) != (0 as i64))
+                         && ((ext.p_vertex_attrib_ptr as i64) != (0 as i64))
+                         && ((ext.stub6_vtable as i64) != (0 as i64));
+
+        ext.fbo_supported = ext.supported
+                         && ((ext.p_gen_framebuffers as i64) != (0 as i64))
+                         && ((ext.p_bind_framebuffer as i64) != (0 as i64))
+                         && ((ext.p_framebuffer_tex2d as i64) != (0 as i64))
+                         && ((ext.stub6_vtable as i64) != (0 as i64));
+
         if (!ext.supported) {
-            VirtualFree(ext.stub_mem, 0 as i64, 32768);
-            sph_free(ext.stub_vtable);
-            ext.stub_mem = 0 as *void;
-            ext.stub_vtable = 0 as *void;
+            sp_hal_exec_free(ext.stub_mem); sph_free(ext.stub_vtable);
+            sp_hal_exec_free(ext.stub6_mem); if ((ext.stub6_vtable as i64) != (0 as i64)) { sph_free(ext.stub6_vtable); }
+            sp_hal_exec_free(ext.stubf_mem); if ((ext.stubf_vtable as i64) != (0 as i64)) { sph_free(ext.stubf_vtable); }
+            ext.stub_mem = 0 as *void; ext.stub_vtable = 0 as *void;
+            ext.stub6_mem = 0 as *void; ext.stub6_vtable = 0 as *void;
+            ext.stubf_mem = 0 as *void; ext.stubf_vtable = 0 as *void;
         }
     }
     return ext;
@@ -179,16 +382,16 @@ fn sp_gl_ext_probe(): SpGlExt {
 
 fn sp_gl_ext_destroy(&ext: SpGlExt): void {
     unsafe {
-        if ((ext.stub_mem as i64) != (0 as i64)) {
-            VirtualFree(ext.stub_mem, 0 as i64, 32768);
-            ext.stub_mem = 0 as *void;
-        }
-        if ((ext.stub_vtable as i64) != (0 as i64)) {
-            sph_free(ext.stub_vtable);
-            ext.stub_vtable = 0 as *void;
-        }
+        if ((ext.stub_mem as i64) != (0 as i64)) { sp_hal_exec_free(ext.stub_mem); ext.stub_mem = 0 as *void; }
+        if ((ext.stub_vtable as i64) != (0 as i64)) { sph_free(ext.stub_vtable); ext.stub_vtable = 0 as *void; }
+        if ((ext.stub6_mem as i64) != (0 as i64)) { sp_hal_exec_free(ext.stub6_mem); ext.stub6_mem = 0 as *void; }
+        if ((ext.stub6_vtable as i64) != (0 as i64)) { sph_free(ext.stub6_vtable); ext.stub6_vtable = 0 as *void; }
+        if ((ext.stubf_mem as i64) != (0 as i64)) { sp_hal_exec_free(ext.stubf_mem); ext.stubf_mem = 0 as *void; }
+        if ((ext.stubf_vtable as i64) != (0 as i64)) { sph_free(ext.stubf_vtable); ext.stubf_vtable = 0 as *void; }
     }
     ext.supported = false;
+    ext.vbo_supported = false;
+    ext.fbo_supported = false;
 }
 
 struct SpShaderEntry {
@@ -276,10 +479,9 @@ fn sp_shader_mgr_destroy(&mgr: SpShaderManager): void {
 fn sp_shader_validate_source(src: string, &out_err: SpError): bool {
     let len: i64 = sph_string_len(src);
     if (len <= (0 as i64)) {
-        out_err = sp_error_make(sp_err_invalid_argument(), "Shader", "GLSL shader source is empty");
+        out_err = sp_error_make(SpErrCode::InvalidArgument, "Shader", "GLSL shader source is empty");
         return false;
     }
-    // Check basic structural presence of main()
     mut found_main: bool = false;
     mut i: i64 = 0 as i64;
     while ((i + (4 as i64)) <= len) {
@@ -293,7 +495,7 @@ fn sp_shader_validate_source(src: string, &out_err: SpError): bool {
         i = i + (1 as i64);
     }
     if (!found_main) {
-        out_err = sp_error_make(sp_err_invalid_argument(), "Shader", "GLSL shader source missing main()");
+        out_err = sp_error_make(SpErrCode::InvalidArgument, "Shader", "GLSL shader source missing main()");
         return false;
     }
     return true;
@@ -312,6 +514,22 @@ fn sp_shader_find_by_name(mgr: SpShaderManager, name: string): i32 {
         }
     }
     return -1;
+}
+
+fn sp_shader_get_program(mgr: SpShaderManager, shader_id: i32): i32 {
+    unsafe {
+        if ((mgr.entries as i64) == (0 as i64) || shader_id <= 0) { return 0; }
+        let esz: i64 = sizeof(SpShaderEntry) as i64;
+        mut i: i32 = 0;
+        while (i < mgr.capacity) {
+            let ep: *SpShaderEntry = ((mgr.entries as i64) + ((i as i64) * esz)) as *SpShaderEntry;
+            if ((*ep).used && (*ep).id == shader_id && (*ep).valid) {
+                return (*ep).program_id;
+            }
+            i = i + 1;
+        }
+    }
+    return 0;
 }
 
 fn sp_shader_compile_stage(ext: SpGlExt, stage_enum: i32, src: string, &log_buf: SpFmtBuf): i32 {
@@ -335,7 +553,6 @@ fn sp_shader_compile_stage(ext: SpGlExt, stage_enum: i32, src: string, &log_buf:
         sp_gl_ext_call(ext, ext.p_compile_shader, sh as i64, 0 as i64, 0 as i64, 0 as i64);
 
         mut status: i32 = 0;
-        // GL_COMPILE_STATUS = 0x8B81 (35713)
         sp_gl_ext_call(ext, ext.p_get_shaderiv, sh as i64, 35713 as i64, (&status) as i64, 0 as i64);
         if (status == 0) {
             mut written: i32 = 0;
@@ -352,6 +569,41 @@ fn sp_shader_compile_stage(ext: SpGlExt, stage_enum: i32, src: string, &log_buf:
     }
 }
 
+fn sp_shader_cstr_alloc(name: string): *void {
+    let n: i64 = sph_string_len(name);
+    unsafe {
+        let buf: *void = sph_alloc(n + (4 as i64));
+        mut i: i64 = 0 as i64;
+        while (i < n) {
+            sp_byte_set(buf, i, sph_string_char_at(name, i));
+            i = i + (1 as i64);
+        }
+        sp_byte_set(buf, n, 0);
+        return buf;
+    }
+}
+
+fn sp_shader_bind_attrib_cstr(ext: SpGlExt, prog: i32, name: string, index: i32): void {
+    if (!ext.supported || prog <= 0) { return; }
+    unsafe {
+        if ((ext.p_bind_attrib_loc as i64) == (0 as i64)) { return; }
+        let buf: *void = sp_shader_cstr_alloc(name);
+        sp_gl_ext_call(ext, ext.p_bind_attrib_loc, prog as i64, index as i64, buf as i64, 0 as i64);
+        sph_free(buf);
+    }
+}
+
+fn sp_shader_attrib_loc_cstr(ext: SpGlExt, prog: i32, name: string): i32 {
+    if (!ext.supported || prog <= 0) { return -1; }
+    unsafe {
+        if ((ext.p_get_attrib_loc as i64) == (0 as i64)) { return -1; }
+        let buf: *void = sp_shader_cstr_alloc(name);
+        let loc: i32 = sp_gl_ext_call(ext, ext.p_get_attrib_loc, prog as i64, buf as i64, 0 as i64, 0 as i64) as i32;
+        sph_free(buf);
+        return loc;
+    }
+}
+
 fn sp_shader_compile(&mgr: SpShaderManager, name: string, vert_src: string, frag_src: string, &out_err: SpError): i32 {
     let existing: i32 = sp_shader_find_by_name(mgr, name);
     if (existing > 0) { return existing; }
@@ -360,26 +612,29 @@ fn sp_shader_compile(&mgr: SpShaderManager, name: string, vert_src: string, frag
     if (!sp_shader_validate_source(frag_src, out_err)) { return -1; }
 
     if (!mgr.ext.supported) {
-        out_err = sp_error_make(sp_err_unsupported(), "Shader", "OpenGL 2.0+ shader extensions unavailable");
+        out_err = sp_error_make(SpErrCode::Unsupported, "Shader", "OpenGL 2.0+ shader extensions unavailable");
         return -1;
     }
 
-    // GL_VERTEX_SHADER = 0x8B31 (35633), GL_FRAGMENT_SHADER = 0x8B30 (35632), GL_LINK_STATUS = 0x8B82 (35714)
     let vs: i32 = sp_shader_compile_stage(mgr.ext, 35633, vert_src, mgr.last_log);
     if (vs == 0) {
-        out_err = sp_error_make(sp_err_render_failed(), "Shader", "Vertex shader compilation failed");
+        out_err = sp_error_make(SpErrCode::RenderFailed, "Shader", "Vertex shader compilation failed");
         return -1;
     }
     let fs: i32 = sp_shader_compile_stage(mgr.ext, 35632, frag_src, mgr.last_log);
     if (fs == 0) {
         sp_gl_ext_call(mgr.ext, mgr.ext.p_delete_shader, vs as i64, 0 as i64, 0 as i64, 0 as i64);
-        out_err = sp_error_make(sp_err_render_failed(), "Shader", "Fragment shader compilation failed");
+        out_err = sp_error_make(SpErrCode::RenderFailed, "Shader", "Fragment shader compilation failed");
         return -1;
     }
 
     let prog: i32 = sp_gl_ext_call(mgr.ext, mgr.ext.p_create_program, 0 as i64, 0 as i64, 0 as i64, 0 as i64) as i32;
     sp_gl_ext_call(mgr.ext, mgr.ext.p_attach_shader, prog as i64, vs as i64, 0 as i64, 0 as i64);
     sp_gl_ext_call(mgr.ext, mgr.ext.p_attach_shader, prog as i64, fs as i64, 0 as i64, 0 as i64);
+    sp_shader_bind_attrib_cstr(mgr.ext, prog, "a_pos", 0);
+    sp_shader_bind_attrib_cstr(mgr.ext, prog, "a_uv",  1);
+    sp_shader_bind_attrib_cstr(mgr.ext, prog, "a_col", 2);
+    sp_shader_bind_attrib_cstr(mgr.ext, prog, "a_tex", 3);
     sp_gl_ext_call(mgr.ext, mgr.ext.p_link_program, prog as i64, 0 as i64, 0 as i64, 0 as i64);
 
     unsafe {
@@ -393,7 +648,7 @@ fn sp_shader_compile(&mgr: SpShaderManager, name: string, vert_src: string, frag
             sp_fmt_reset(mgr.last_log);
             sp_gl_ext_call(mgr.ext, mgr.ext.p_get_program_log, prog as i64, 510 as i64, (&written) as i64, mgr.last_log.ptr as i64);
             sp_gl_ext_call(mgr.ext, mgr.ext.p_delete_program, prog as i64, 0 as i64, 0 as i64, 0 as i64);
-            out_err = sp_error_make(sp_err_render_failed(), "Shader", "Shader program linking failed");
+            out_err = sp_error_make(SpErrCode::RenderFailed, "Shader", "Shader program linking failed");
             return -1;
         }
 
@@ -415,7 +670,7 @@ fn sp_shader_compile(&mgr: SpShaderManager, name: string, vert_src: string, frag
             i = i + 1;
         }
         sp_gl_ext_call(mgr.ext, mgr.ext.p_delete_program, prog as i64, 0 as i64, 0 as i64, 0 as i64);
-        out_err = sp_error_make(sp_err_capacity_exceeded(), "Shader", "Shader cache capacity exceeded");
+        out_err = sp_error_make(SpErrCode::CapacityExceeded, "Shader", "Shader cache capacity exceeded");
         return -1;
     }
 }
@@ -426,17 +681,96 @@ fn sp_shader_use(mgr: SpShaderManager, shader_id: i32): bool {
         sp_gl_ext_call(mgr.ext, mgr.ext.p_use_program, 0 as i64, 0 as i64, 0 as i64, 0 as i64);
         return true;
     }
+    let prog: i32 = sp_shader_get_program(mgr, shader_id);
+    if (prog <= 0) { return false; }
+    sp_gl_ext_call(mgr.ext, mgr.ext.p_use_program, prog as i64, 0 as i64, 0 as i64, 0 as i64);
+    return true;
+}
+
+fn sp_shader_uniform_loc_cstr(ext: SpGlExt, prog: i32, name: string): i32 {
+    if (!ext.supported || prog <= 0) { return -1; }
+    let n: i64 = sph_string_len(name);
     unsafe {
-        let esz: i64 = sizeof(SpShaderEntry) as i64;
-        mut i: i32 = 0;
-        while (i < mgr.capacity) {
-            let ep: *SpShaderEntry = ((mgr.entries as i64) + ((i as i64) * esz)) as *SpShaderEntry;
-            if ((*ep).used && (*ep).id == shader_id && (*ep).valid) {
-                sp_gl_ext_call(mgr.ext, mgr.ext.p_use_program, (*ep).program_id as i64, 0 as i64, 0 as i64, 0 as i64);
-                return true;
-            }
-            i = i + 1;
+        let buf: *void = sph_alloc(n + (4 as i64));
+        mut i: i64 = 0 as i64;
+        while (i < n) {
+            sp_byte_set(buf, i, sph_string_char_at(name, i));
+            i = i + (1 as i64);
         }
+        sp_byte_set(buf, n, 0);
+        let loc: i32 = sp_gl_ext_call(ext, ext.p_get_uniform_loc, prog as i64, buf as i64, 0 as i64, 0 as i64) as i32;
+        sph_free(buf);
+        return loc;
     }
-    return false;
+}
+
+fn sp_shader_set_uniform_1i(mgr: SpShaderManager, shader_id: i32, name: string, v: i32): void {
+    let prog: i32 = sp_shader_get_program(mgr, shader_id);
+    let loc: i32 = sp_shader_uniform_loc_cstr(mgr.ext, prog, name);
+    if (loc >= 0) {
+        sp_gl_ext_call(mgr.ext, mgr.ext.p_uniform_1i, loc as i64, v as i64, 0 as i64, 0 as i64);
+    }
+}
+
+fn sp_shader_set_uniform_1f(mgr: SpShaderManager, shader_id: i32, name: string, v0: f32): void {
+    let prog: i32 = sp_shader_get_program(mgr, shader_id);
+    let loc: i32 = sp_shader_uniform_loc_cstr(mgr.ext, prog, name);
+    if (loc >= 0) {
+        sp_gl_ext_call_flt(mgr.ext, mgr.ext.p_uniform_1f, loc as i64, v0, 0.0 as f32, 0.0 as f32, 0.0 as f32);
+    }
+}
+
+fn sp_shader_set_uniform_2f(mgr: SpShaderManager, shader_id: i32, name: string, v0: f32, v1: f32): void {
+    let prog: i32 = sp_shader_get_program(mgr, shader_id);
+    let loc: i32 = sp_shader_uniform_loc_cstr(mgr.ext, prog, name);
+    if (loc >= 0) {
+        sp_gl_ext_call_flt(mgr.ext, mgr.ext.p_uniform_2f, loc as i64, v0, v1, 0.0 as f32, 0.0 as f32);
+    }
+}
+
+fn sp_shader_set_uniform_4f(mgr: SpShaderManager, shader_id: i32, name: string, v0: f32, v1: f32, v2: f32, v3: f32): void {
+    let prog: i32 = sp_shader_get_program(mgr, shader_id);
+    let loc: i32 = sp_shader_uniform_loc_cstr(mgr.ext, prog, name);
+    if (loc >= 0) {
+        sp_gl_ext_call_flt(mgr.ext, mgr.ext.p_uniform_4f, loc as i64, v0, v1, v2, v3);
+    }
+}
+
+fn sp_shader_builtin_batch2d_vert(): string {
+    return "#version 120\nattribute vec2 a_pos;\nattribute vec2 a_uv;\nattribute vec4 a_col;\nattribute float a_tex;\nuniform vec2 u_viewport;\nvarying vec2 v_uv;\nvarying vec4 v_col;\nvarying float v_tex;\nvoid main() {\n  vec2 ndc = vec2((a_pos.x / u_viewport.x) * 2.0 - 1.0, 1.0 - (a_pos.y / u_viewport.y) * 2.0);\n  gl_Position = vec4(ndc, 0.0, 1.0);\n  v_uv = a_uv;\n  v_col = a_col;\n  v_tex = a_tex;\n}\n";
+}
+
+fn sp_shader_builtin_batch2d_frag(): string {
+    return "#version 120\nuniform sampler2D u_tex0;\nuniform sampler2D u_tex1;\nuniform sampler2D u_tex2;\nuniform sampler2D u_tex3;\nuniform sampler2D u_tex4;\nuniform sampler2D u_tex5;\nuniform sampler2D u_tex6;\nuniform sampler2D u_tex7;\nvarying vec2 v_uv;\nvarying vec4 v_col;\nvarying float v_tex;\nvoid main() {\n  vec4 tex = vec4(1.0);\n  if (v_tex > 0.5) {\n    if (v_tex < 1.5) tex = texture2D(u_tex0, v_uv);\n    else if (v_tex < 2.5) tex = texture2D(u_tex1, v_uv);\n    else if (v_tex < 3.5) tex = texture2D(u_tex2, v_uv);\n    else if (v_tex < 4.5) tex = texture2D(u_tex3, v_uv);\n    else if (v_tex < 5.5) tex = texture2D(u_tex4, v_uv);\n    else if (v_tex < 6.5) tex = texture2D(u_tex5, v_uv);\n    else if (v_tex < 7.5) tex = texture2D(u_tex6, v_uv);\n    else tex = texture2D(u_tex7, v_uv);\n  }\n  gl_FragColor = tex * v_col;\n}\n";
+}
+
+fn sp_shader_builtin_postfx_frag(): string {
+    return "#version 120\nuniform sampler2D u_tex0;\nuniform vec4 u_fx0;\nuniform vec4 u_fx1;\nvarying vec2 v_uv;\nvoid main() {\n  vec4 base = texture2D(u_tex0, v_uv);\n  vec3 col = base.rgb * u_fx1.rgb + vec3(u_fx1.a);\n  vec2 d = v_uv - vec2(0.5, 0.5);\n  float r2 = dot(d, d) * 2.0;\n  float vig = clamp(1.0 - max(0.0, r2 - u_fx0.y) * u_fx0.x, 0.0, 1.0);\n  col *= vig;\n  gl_FragColor = vec4(clamp(col, 0.0, 1.0), base.a);\n}\n";
+}
+
+fn sp_shader_compile_builtin_batch2d(&mgr: SpShaderManager, &out_err: SpError): i32 {
+    let id: i32 = sp_shader_compile(mgr, "__sp_batch2d", sp_shader_builtin_batch2d_vert(), sp_shader_builtin_batch2d_frag(), out_err);
+    if (id > 0) {
+        sp_shader_use(mgr, id);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex0", 0);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex1", 1);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex2", 2);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex3", 3);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex4", 4);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex5", 5);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex6", 6);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex7", 7);
+        sp_shader_use(mgr, 0);
+    }
+    return id;
+}
+
+fn sp_shader_compile_builtin_postfx(&mgr: SpShaderManager, &out_err: SpError): i32 {
+    let id: i32 = sp_shader_compile(mgr, "__sp_postfx", sp_shader_builtin_batch2d_vert(), sp_shader_builtin_postfx_frag(), out_err);
+    if (id > 0) {
+        sp_shader_use(mgr, id);
+        sp_shader_set_uniform_1i(mgr, id, "u_tex0", 0);
+        sp_shader_use(mgr, 0);
+    }
+    return id;
 }

@@ -1,0 +1,509 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Engine v2.0.0 - SPAK v2 Virtual Filesystem Archive
+// Single-file compressed asset archive builder & reader with CRC32 validation
+// and deterministic RLE compression (loose-file override supported in AssetMgr).
+// ============================================================================
+
+import "../core/runtime_ffi.sph";
+import "../platform/hal.sph";
+import "binary.sph";
+
+struct SpPakEntry {
+    path_hash: i64,
+    flags: i32,
+    raw_size: i32,
+    comp_size: i32,
+    data_off: i32,
+    crc32: i32,
+    path_len: i32,
+    path: *void, // normalized UTF-8 path (null-terminated)
+}
+
+struct SpPakArchive {
+    valid: bool,
+    fp: *void,
+    entry_count: i32,
+    entries: *SpPakEntry,
+}
+
+struct SpPakBuildItem {
+    path: *void,
+    path_len: i32,
+    path_hash: i64,
+    data: *void,
+    raw_size: i32,
+    comp_size: i32,
+    flags: i32,
+    crc32: i32,
+}
+
+struct SpPakBuilder {
+    cap: i32,
+    count: i32,
+    items: *SpPakBuildItem,
+}
+
+fn sp_pak_normalize_path(path: string, out_buf: *void, out_len: *i32): i64 {
+    let slen: i64 = sph_string_len(path);
+    mut w: i32 = 0;
+    mut i: i64 = 0 as i64;
+    mut hash: i64 = -3750763034362895579 as i64; // FNV-1a offset basis
+    let prime: i64 = 1099511628211 as i64;
+    while (i < slen && w < 250) {
+        mut ch: i32 = sph_string_char_at(path, i);
+        if (ch == 92) { ch = 47; } // '\' -> '/'
+        if (ch >= 65 && ch <= 90) { ch = ch + 32; } // ASCII lowercase
+        sp_byte_set(out_buf, w as i64, ch);
+        hash = (hash ^ (ch as i64)) * prime;
+        w = w + 1;
+        i = i + 1 as i64;
+    }
+    sp_byte_set(out_buf, w as i64, 0);
+    unsafe { *out_len = w; }
+    return hash;
+}
+
+fn sp_pak_u32_mask(): i64 {
+    return ((65535 as i64) << 16) | (65535 as i64);
+}
+
+fn sp_pak_crc32(data: *void, len: i64): i32 {
+    unsafe {
+        if ((data as i64) == (0 as i64)) { return 0; }
+    }
+    if (len <= (0 as i64)) { return 0; }
+    let mask32: i64 = sp_pak_u32_mask();
+    mut crc: i64 = mask32;
+    let poly: i64 = ((60856 as i64) << 16) | (33568 as i64); // 0xEDB88320
+    mut i: i64 = 0 as i64;
+    while (i < len) {
+        let b: i64 = sp_byte_get(data, i) as i64;
+        crc = crc ^ b;
+        mut k: i32 = 0;
+        while (k < 8) {
+            if ((crc & (1 as i64)) != (0 as i64)) {
+                crc = ((crc >> 1) & (2147483647 as i64)) ^ poly;
+            } else {
+                crc = (crc >> 1) & (2147483647 as i64);
+            }
+            k = k + 1;
+        }
+        i = i + 1 as i64;
+    }
+    let fin: i64 = crc ^ mask32;
+    return (fin & (2147483647 as i64)) as i32;
+}
+
+// PackBits-style deterministic RLE:
+// tag byte 0..127 -> copy (tag + 1) literal bytes
+// tag byte 128..255 -> repeat next byte ((tag - 128) + 3) times
+fn sp_pak_rle_compress(src: *void, src_len: i32, out_len: *i32): *void {
+    unsafe {
+        let cap: i64 = ((src_len as i64) * (2 as i64)) + (64 as i64);
+        let dst: *void = sph_alloc(cap);
+        mut sp: i32 = 0;
+        mut dp: i64 = 0 as i64;
+        while (sp < src_len) {
+            let b0: i32 = sp_byte_get(src, sp as i64);
+            mut run: i32 = 1;
+            while (sp + run < src_len && run < 130) {
+                if (sp_byte_get(src, (sp + run) as i64) != b0) { break; }
+                run = run + 1;
+            }
+            if (run >= 3) {
+                sp_byte_set(dst, dp, 128 + (run - 3)); dp = dp + 1 as i64;
+                sp_byte_set(dst, dp, b0); dp = dp + 1 as i64;
+                sp = sp + run;
+            } else {
+                let lit_start: i32 = sp;
+                mut lit_len: i32 = 0;
+                while (sp < src_len && lit_len < 128) {
+                    let cur: i32 = sp_byte_get(src, sp as i64);
+                    mut r2: i32 = 1;
+                    while (sp + r2 < src_len && r2 < 3) {
+                        if (sp_byte_get(src, (sp + r2) as i64) != cur) { break; }
+                        r2 = r2 + 1;
+                    }
+                    if (r2 >= 3 && lit_len > 0) { break; }
+                    sp = sp + 1;
+                    lit_len = lit_len + 1;
+                }
+                sp_byte_set(dst, dp, lit_len - 1); dp = dp + 1 as i64;
+                mut j: i32 = 0;
+                while (j < lit_len) {
+                    sp_byte_set(dst, dp, sp_byte_get(src, (lit_start + j) as i64));
+                    dp = dp + 1 as i64;
+                    j = j + 1;
+                }
+            }
+        }
+        *out_len = dp as i32;
+        return dst;
+    }
+}
+
+fn sp_pak_rle_decompress(src: *void, comp_len: i32, raw_len: i32): *void {
+    let dst: *void = sph_alloc(((raw_len as i64) + (4 as i64)) & ~(3 as i64));
+    mut sp: i32 = 0;
+    mut dp: i32 = 0;
+    while (sp < comp_len && dp < raw_len) {
+        let tag: i32 = sp_byte_get(src, sp as i64);
+        sp = sp + 1;
+        if (tag < 128) {
+            mut cnt: i32 = tag + 1;
+            while (cnt > 0 && sp < comp_len && dp < raw_len) {
+                sp_byte_set(dst, dp as i64, sp_byte_get(src, sp as i64));
+                sp = sp + 1;
+                dp = dp + 1;
+                cnt = cnt - 1;
+            }
+        } else {
+            if (sp >= comp_len) { break; }
+            let val: i32 = sp_byte_get(src, sp as i64);
+            sp = sp + 1;
+            mut cnt: i32 = (tag - 128) + 3;
+            while (cnt > 0 && dp < raw_len) {
+                sp_byte_set(dst, dp as i64, val);
+                dp = dp + 1;
+                cnt = cnt - 1;
+            }
+        }
+    }
+    return dst;
+}
+
+fn sp_pak_write_i32_le(b: *SpByteBuf, v: i32): void {
+    sp_byte_buf_append_u8(b, v & 255);
+    sp_byte_buf_append_u8(b, (v >> 8) & 255);
+    sp_byte_buf_append_u8(b, (v >> 16) & 255);
+    sp_byte_buf_append_u8(b, (v >> 24) & 255);
+}
+
+fn sp_pak_write_i64_le(b: *SpByteBuf, v: i64): void {
+    mut k: i32 = 0;
+    while (k < 8) {
+        let sh: i64 = (k * 8) as i64;
+        sp_byte_buf_append_u8(b, ((v >> sh) & (255 as i64)) as i32);
+        k = k + 1;
+    }
+}
+
+fn sp_pak_read_i64_from(mem: *void, off: i64): i64 {
+    mut acc: i64 = 0 as i64;
+    mut k: i32 = 0;
+    while (k < 8) {
+        let bv: i64 = (sp_byte_get(mem, off + (k as i64)) as i64) & (255 as i64);
+        acc = acc | (bv << ((k * 8) as i64));
+        k = k + 1;
+    }
+    return acc;
+}
+
+fn sp_pak_builder_create(cap: i32): SpPakBuilder {
+    mut c: i32 = cap;
+    if (c < 8) { c = 32; }
+    unsafe {
+        let isz: i64 = sizeof(SpPakBuildItem) as i64;
+        let mem: *SpPakBuildItem = sph_alloc((c as i64) * isz) as *SpPakBuildItem;
+        memset(mem as *void, 0, (c as i64) * isz);
+        return SpPakBuilder { cap: c, count: 0, items: mem };
+    }
+}
+
+fn sp_pak_builder_destroy(&b: SpPakBuilder): void {
+    unsafe {
+        if ((b.items as i64) != (0 as i64)) {
+            let isz: i64 = sizeof(SpPakBuildItem) as i64;
+            mut i: i32 = 0;
+            while (i < b.count) {
+                let ip: *SpPakBuildItem = ((b.items as i64) + ((i as i64) * isz)) as *SpPakBuildItem;
+                if (((*ip).path as i64) != (0 as i64)) { sph_free((*ip).path); }
+                if (((*ip).data as i64) != (0 as i64)) { sph_free((*ip).data); }
+                i = i + 1;
+            }
+            sph_free(b.items as *void);
+            b.items = 0 as *SpPakBuildItem;
+        }
+    }
+    b.count = 0;
+    b.cap = 0;
+}
+
+fn sp_pak_builder_add_bytes(&b: SpPakBuilder, vpath: string, data: *void, raw_len: i32, compress: bool): bool {
+    if (b.count >= b.cap || raw_len < 0) { return false; }
+    unsafe {
+        let pbuf: *void = sph_alloc(256 as i64);
+        mut plen: i32 = 0;
+        let phash: i64 = sp_pak_normalize_path(vpath, pbuf, &plen);
+        let crc: i32 = sp_pak_crc32(data, raw_len as i64);
+
+        mut store_ptr: *void = 0 as *void;
+        mut comp_sz: i32 = raw_len;
+        mut flags: i32 = 0;
+        if (compress && raw_len > 8) {
+            mut c_len: i32 = 0;
+            let c_ptr: *void = sp_pak_rle_compress(data, raw_len, &c_len);
+            if (c_len < raw_len) {
+                store_ptr = c_ptr;
+                comp_sz = c_len;
+                flags = 1;
+            } else {
+                sph_free(c_ptr);
+            }
+        }
+        if ((store_ptr as i64) == (0 as i64)) {
+            let alloc_sz: i64 = ((raw_len as i64) + (4 as i64)) & ~(3 as i64);
+            store_ptr = sph_alloc(alloc_sz);
+            if (raw_len > 0) { memcpy(store_ptr, data, raw_len as i64); }
+            comp_sz = raw_len;
+            flags = 0;
+        }
+
+        let isz: i64 = sizeof(SpPakBuildItem) as i64;
+        let dst: *SpPakBuildItem = ((b.items as i64) + ((b.count as i64) * isz)) as *SpPakBuildItem;
+        (*dst).path = pbuf;
+        (*dst).path_len = plen;
+        (*dst).path_hash = phash;
+        (*dst).data = store_ptr;
+        (*dst).raw_size = raw_len;
+        (*dst).comp_size = comp_sz;
+        (*dst).flags = flags;
+        (*dst).crc32 = crc;
+        b.count = b.count + 1;
+        return true;
+    }
+}
+
+fn sp_pak_builder_add_file(&b: SpPakBuilder, vpath: string, disk_path: string, compress: bool): bool {
+    mut buf: SpByteBuf = sp_byte_buf_from_file(disk_path);
+    if (buf.len <= (0 as i64)) {
+        sp_byte_buf_destroy(buf);
+        return false;
+    }
+    let ok: bool = sp_pak_builder_add_bytes(b, vpath, buf.data, buf.len as i32, compress);
+    sp_byte_buf_destroy(buf);
+    return ok;
+}
+
+fn sp_pak_builder_write(&b: SpPakBuilder, out_path: string): bool {
+    let isz: i64 = sizeof(SpPakBuildItem) as i64;
+    mut payload_total: i64 = 0 as i64;
+    unsafe {
+        mut i: i32 = 0;
+        while (i < b.count) {
+            let ip: *SpPakBuildItem = ((b.items as i64) + ((i as i64) * isz)) as *SpPakBuildItem;
+            payload_total = payload_total + ((*ip).comp_size as i64);
+            i = i + 1;
+        }
+        let toc_off: i32 = 16 + (payload_total as i32);
+
+        mut out: SpByteBuf = sp_byte_buf_create((toc_off as i64) + ((b.count as i64) * (64 as i64)) + (64 as i64));
+        // Magic "SPAK" = 83, 80, 65, 75
+        sp_byte_buf_append_u8(&out, 83); sp_byte_buf_append_u8(&out, 80);
+        sp_byte_buf_append_u8(&out, 65); sp_byte_buf_append_u8(&out, 75);
+        sp_pak_write_i32_le(&out, 2); // version 2
+        sp_pak_write_i32_le(&out, b.count);
+        sp_pak_write_i32_le(&out, toc_off);
+
+        // Payloads
+        i = 0;
+        while (i < b.count) {
+            let ip: *SpPakBuildItem = ((b.items as i64) + ((i as i64) * isz)) as *SpPakBuildItem;
+            mut j: i32 = 0;
+            while (j < (*ip).comp_size) {
+                sp_byte_buf_append_u8(&out, sp_byte_get((*ip).data, j as i64));
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+
+        // TOC
+        mut cur_off: i32 = 16;
+        i = 0;
+        while (i < b.count) {
+            let ip: *SpPakBuildItem = ((b.items as i64) + ((i as i64) * isz)) as *SpPakBuildItem;
+            sp_pak_write_i64_le(&out, (*ip).path_hash);
+            sp_pak_write_i32_le(&out, (*ip).flags);
+            sp_pak_write_i32_le(&out, (*ip).raw_size);
+            sp_pak_write_i32_le(&out, (*ip).comp_size);
+            sp_pak_write_i32_le(&out, cur_off);
+            sp_pak_write_i32_le(&out, (*ip).crc32);
+            sp_pak_write_i32_le(&out, (*ip).path_len);
+            mut k: i32 = 0;
+            while (k < (*ip).path_len) {
+                sp_byte_buf_append_u8(&out, sp_byte_get((*ip).path, k as i64));
+                k = k + 1;
+            }
+            cur_off = cur_off + (*ip).comp_size;
+            i = i + 1;
+        }
+
+        let tmp_path: string = out_path + ".tmp";
+        let ok_w: bool = sp_byte_buf_write_file(&out, tmp_path);
+        sp_byte_buf_destroy(out);
+        if (!ok_w) { return false; }
+        if (!sp_hal_atomic_replace_file(tmp_path, out_path)) {
+            sph_file_delete(tmp_path);
+            return false;
+        }
+        return true;
+    }
+}
+
+fn sp_pak_empty(): SpPakArchive {
+    unsafe {
+        return SpPakArchive {
+            valid: false, fp: 0 as *void, entry_count: 0, entries: 0 as *SpPakEntry,
+        };
+    }
+}
+
+fn sp_pak_close(&pak: SpPakArchive): void {
+    unsafe {
+        if ((pak.fp as i64) != (0 as i64)) { fclose(pak.fp); pak.fp = 0 as *void; }
+        if ((pak.entries as i64) != (0 as i64)) {
+            let esz: i64 = sizeof(SpPakEntry) as i64;
+            mut i: i32 = 0;
+            while (i < pak.entry_count) {
+                let ep: *SpPakEntry = ((pak.entries as i64) + ((i as i64) * esz)) as *SpPakEntry;
+                if (((*ep).path as i64) != (0 as i64)) { sph_free((*ep).path); }
+                i = i + 1;
+            }
+            sph_free(pak.entries as *void);
+            pak.entries = 0 as *SpPakEntry;
+        }
+    }
+    pak.valid = false;
+    pak.entry_count = 0;
+}
+
+fn sp_pak_read_i32_from(mem: *void, off: i64): i32 {
+    return sp_byte_get(mem, off) |
+           (sp_byte_get(mem, off + (1 as i64)) << 8) |
+           (sp_byte_get(mem, off + (2 as i64)) << 16) |
+           (sp_byte_get(mem, off + (3 as i64)) << 24);
+}
+
+fn sp_pak_open(path: string): SpPakArchive {
+    unsafe {
+        let fp: *void = fopen(path, "rb");
+        if ((fp as i64) == (0 as i64)) { return sp_pak_empty(); }
+        let hdr: *void = sph_alloc(32 as i64);
+        if (fread(hdr, 1 as i64, 16 as i64, fp) < (16 as i64)) {
+            sph_free(hdr); fclose(fp); return sp_pak_empty();
+        }
+        if (sp_byte_get(hdr, 0 as i64) != 83 || sp_byte_get(hdr, 1 as i64) != 80 ||
+            sp_byte_get(hdr, 2 as i64) != 65 || sp_byte_get(hdr, 3 as i64) != 75) {
+            sph_free(hdr); fclose(fp); return sp_pak_empty();
+        }
+        let ver: i32 = sp_pak_read_i32_from(hdr, 4 as i64);
+        let cnt: i32 = sp_pak_read_i32_from(hdr, 8 as i64);
+        let toc_off: i32 = sp_pak_read_i32_from(hdr, 12 as i64);
+        sph_free(hdr);
+
+        if (ver != 2 || cnt < 0 || toc_off < 16) {
+            fclose(fp); return sp_pak_empty();
+        }
+        let esz: i64 = sizeof(SpPakEntry) as i64;
+        mut entries: *SpPakEntry = 0 as *SpPakEntry;
+        if (cnt > 0) {
+            entries = sph_alloc((cnt as i64) * esz) as *SpPakEntry;
+            memset(entries as *void, 0, (cnt as i64) * esz);
+            fseek(fp, toc_off as i64, 0);
+            let rec: *void = sph_alloc(32 as i64);
+            mut i: i32 = 0;
+            while (i < cnt) {
+                if (fread(rec, 1 as i64, 32 as i64, fp) < (32 as i64)) { break; }
+                let ep: *SpPakEntry = ((entries as i64) + ((i as i64) * esz)) as *SpPakEntry;
+                (*ep).path_hash = sp_pak_read_i64_from(rec, 0 as i64);
+                (*ep).flags = sp_pak_read_i32_from(rec, 8 as i64);
+                (*ep).raw_size = sp_pak_read_i32_from(rec, 12 as i64);
+                (*ep).comp_size = sp_pak_read_i32_from(rec, 16 as i64);
+                (*ep).data_off = sp_pak_read_i32_from(rec, 20 as i64);
+                (*ep).crc32 = sp_pak_read_i32_from(rec, 24 as i64);
+                let plen: i32 = sp_pak_read_i32_from(rec, 28 as i64);
+                (*ep).path_len = plen;
+                if (plen > 0 && plen < 256) {
+                    (*ep).path = sph_alloc(256 as i64);
+                    memset((*ep).path, 0, 256 as i64);
+                    fread((*ep).path, 1 as i64, plen as i64, fp);
+                }
+                i = i + 1;
+            }
+            sph_free(rec);
+        }
+        return SpPakArchive {
+            valid: true, fp: fp, entry_count: cnt, entries: entries,
+        };
+    }
+}
+
+fn sp_pak_paths_equal(a: *void, la: i32, b: *void, lb: i32): bool {
+    if (la != lb) { return false; }
+    mut i: i32 = 0;
+    while (i < la) {
+        if (sp_byte_get(a, i as i64) != sp_byte_get(b, i as i64)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn sp_pak_find_entry(pak: *SpPakArchive, vpath: string): i32 {
+    unsafe {
+        if ((pak as i64) == (0 as i64)) { return -1; }
+        if (!(*pak).valid) { return -1; }
+        let pbuf: *void = sph_alloc(256 as i64);
+        mut plen: i32 = 0;
+        let phash: i64 = sp_pak_normalize_path(vpath, pbuf, &plen);
+        let esz: i64 = sizeof(SpPakEntry) as i64;
+        mut i: i32 = 0;
+        while (i < (*pak).entry_count) {
+            let ep: *SpPakEntry = (((*pak).entries as i64) + ((i as i64) * esz)) as *SpPakEntry;
+            if ((*ep).path_hash == phash) {
+                if (sp_pak_paths_equal((*ep).path, (*ep).path_len, pbuf, plen)) {
+                    sph_free(pbuf);
+                    return i;
+                }
+            }
+            i = i + 1;
+        }
+        sph_free(pbuf);
+        return -1;
+    }
+}
+
+fn sp_pak_read_entry(pak: *SpPakArchive, vpath: string, out_buf: *SpByteBuf): bool {
+    unsafe {
+        let idx: i32 = sp_pak_find_entry(pak, vpath);
+        if (idx < 0) { return false; }
+        let esz: i64 = sizeof(SpPakEntry) as i64;
+        let ep: *SpPakEntry = (((*pak).entries as i64) + ((idx as i64) * esz)) as *SpPakEntry;
+        if ((*ep).comp_size < 0 || (*ep).raw_size < 0) { return false; }
+
+        let c_mem: *void = sph_alloc(((*ep).comp_size as i64) + (4 as i64));
+        fseek((*pak).fp, (*ep).data_off as i64, 0);
+        let got: i64 = fread(c_mem, 1 as i64, (*ep).comp_size as i64, (*pak).fp);
+        if (got < ((*ep).comp_size as i64)) {
+            sph_free(c_mem);
+            return false;
+        }
+
+        mut raw_mem: *void = c_mem;
+        if (((*ep).flags & 1) != 0) {
+            raw_mem = sp_pak_rle_decompress(c_mem, (*ep).comp_size, (*ep).raw_size);
+            sph_free(c_mem);
+        }
+        if (sp_pak_crc32(raw_mem, (*ep).raw_size as i64) != (*ep).crc32) {
+            sph_free(raw_mem);
+            return false;
+        }
+        *out_buf = SpByteBuf {
+            data: raw_mem,
+            len: (*ep).raw_size as i64,
+            cap: (((*ep).raw_size as i64) + (4 as i64)) & ~(3 as i64),
+        };
+        return true;
+    }
+}

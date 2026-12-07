@@ -1,4 +1,4 @@
-# sphcGEngine - Studio Packaging & Distribution Script (v1.0.0)
+# sphcGEngine - Studio Packaging & Distribution Script (v2.0.0)
 [CmdletBinding()]
 param (
     [string]$Target = "studio/main.sph",
@@ -71,7 +71,7 @@ try {
         $exeInfo = Get-Item $exeOut
         $manifest = @"
 package=$PkgName
-version=1.0.0
+version=2.0.0
 entry=$Entry
 opt=$Opt
 debug_symbols=$WithDebug

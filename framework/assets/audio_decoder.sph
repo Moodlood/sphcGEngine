@@ -58,9 +58,8 @@ fn sp_wav_tag_match(buf: *SpByteBuf, off: i64, c0: i32, c1: i32, c2: i32, c3: i3
 
 fn sp_decode_wav(buf: *SpByteBuf): SpDecodedAudio {
     unsafe {
-        if ((buf as i64) == (0 as i64) || (*buf).len < (44 as i64)) {
-            return sp_decoded_audio_empty();
-        }
+        if ((buf as i64) == (0 as i64)) { return sp_decoded_audio_empty(); }
+        if ((*buf).len < (44 as i64)) { return sp_decoded_audio_empty(); }
         // "RIFF" (82,73,70,70) and "WAVE" (87,65,86,69)
         if (!sp_wav_tag_match(buf, 0 as i64, 82, 73, 70, 70)) { return sp_decoded_audio_empty(); }
         if (!sp_wav_tag_match(buf, 8 as i64, 87, 65, 86, 69)) { return sp_decoded_audio_empty(); }
@@ -72,6 +71,7 @@ fn sp_decode_wav(buf: *SpByteBuf): SpDecodedAudio {
         mut audio_format: i32 = 0;
         mut channels: i32 = 0;
         mut sample_rate: i32 = 0;
+        mut block_align: i32 = 0;
         mut bits_per_sample: i32 = 0;
 
         mut data_off: i64 = 0 as i64;
@@ -91,7 +91,7 @@ fn sp_decode_wav(buf: *SpByteBuf): SpDecodedAudio {
                 channels = sp_br_u16_le(&r);
                 sample_rate = sp_br_i32_le(&r);
                 sp_br_i32_le(&r); // byte_rate
-                sp_br_u16_le(&r); // block_align
+                block_align = sp_br_u16_le(&r);
                 bits_per_sample = sp_br_u16_le(&r);
                 fmt_found = true;
             }
@@ -107,10 +107,16 @@ fn sp_decode_wav(buf: *SpByteBuf): SpDecodedAudio {
             r.pos = next_pos;
         }
 
-        if (!fmt_found || data_size <= (0 as i64) || audio_format != 1) {
+        if (!fmt_found || data_size <= (0 as i64)) {
             return sp_decoded_audio_empty();
         }
         if ((channels != 1 && channels != 2) || sample_rate <= 0) {
+            return sp_decoded_audio_empty();
+        }
+        if (audio_format == 17) {
+            return sp_decode_wav_ima_adpcm(buf, data_off, data_size, channels, sample_rate, block_align);
+        }
+        if (audio_format != 1) {
             return sp_decoded_audio_empty();
         }
         if (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24) {
@@ -175,13 +181,527 @@ fn sp_decode_wav(buf: *SpByteBuf): SpDecodedAudio {
     }
 }
 
+// ============================================================================
+// IMA-ADPCM Codec (Standard Microsoft WAV 0x0011 + SPAC lightweight archive)
+// ============================================================================
+
+fn sp_ima_step(idx: i32): i32 {
+    if (idx <= 0) { return 7; }
+    if (idx == 1) { return 8; }
+    if (idx == 2) { return 9; }
+    if (idx == 3) { return 10; }
+    if (idx == 4) { return 11; }
+    if (idx == 5) { return 12; }
+    if (idx == 6) { return 13; }
+    if (idx == 7) { return 14; }
+    if (idx == 8) { return 16; }
+    if (idx == 9) { return 17; }
+    if (idx == 10) { return 19; }
+    if (idx == 11) { return 21; }
+    if (idx == 12) { return 23; }
+    if (idx == 13) { return 25; }
+    if (idx == 14) { return 28; }
+    if (idx == 15) { return 31; }
+    if (idx == 16) { return 34; }
+    if (idx == 17) { return 37; }
+    if (idx == 18) { return 41; }
+    if (idx == 19) { return 45; }
+    if (idx == 20) { return 50; }
+    if (idx == 21) { return 55; }
+    if (idx == 22) { return 60; }
+    if (idx == 23) { return 66; }
+    if (idx == 24) { return 73; }
+    if (idx == 25) { return 80; }
+    if (idx == 26) { return 88; }
+    if (idx == 27) { return 97; }
+    if (idx == 28) { return 107; }
+    if (idx == 29) { return 118; }
+    if (idx == 30) { return 130; }
+    if (idx == 31) { return 143; }
+    if (idx == 32) { return 157; }
+    if (idx == 33) { return 173; }
+    if (idx == 34) { return 190; }
+    if (idx == 35) { return 209; }
+    if (idx == 36) { return 230; }
+    if (idx == 37) { return 253; }
+    if (idx == 38) { return 279; }
+    if (idx == 39) { return 307; }
+    if (idx == 40) { return 337; }
+    if (idx == 41) { return 371; }
+    if (idx == 42) { return 408; }
+    if (idx == 43) { return 449; }
+    if (idx == 44) { return 494; }
+    if (idx == 45) { return 544; }
+    if (idx == 46) { return 598; }
+    if (idx == 47) { return 658; }
+    if (idx == 48) { return 724; }
+    if (idx == 49) { return 796; }
+    if (idx == 50) { return 876; }
+    if (idx == 51) { return 963; }
+    if (idx == 52) { return 1060; }
+    if (idx == 53) { return 1166; }
+    if (idx == 54) { return 1282; }
+    if (idx == 55) { return 1411; }
+    if (idx == 56) { return 1552; }
+    if (idx == 57) { return 1707; }
+    if (idx == 58) { return 1878; }
+    if (idx == 59) { return 2066; }
+    if (idx == 60) { return 2272; }
+    if (idx == 61) { return 2499; }
+    if (idx == 62) { return 2749; }
+    if (idx == 63) { return 3024; }
+    if (idx == 64) { return 3327; }
+    if (idx == 65) { return 3660; }
+    if (idx == 66) { return 4026; }
+    if (idx == 67) { return 4428; }
+    if (idx == 68) { return 4871; }
+    if (idx == 69) { return 5358; }
+    if (idx == 70) { return 5894; }
+    if (idx == 71) { return 6484; }
+    if (idx == 72) { return 7132; }
+    if (idx == 73) { return 7845; }
+    if (idx == 74) { return 8630; }
+    if (idx == 75) { return 9493; }
+    if (idx == 76) { return 10442; }
+    if (idx == 77) { return 11487; }
+    if (idx == 78) { return 12635; }
+    if (idx == 79) { return 13899; }
+    if (idx == 80) { return 15289; }
+    if (idx == 81) { return 16818; }
+    if (idx == 82) { return 18500; }
+    if (idx == 83) { return 20350; }
+    if (idx == 84) { return 22385; }
+    if (idx == 85) { return 24623; }
+    if (idx == 86) { return 27086; }
+    if (idx == 87) { return 29794; }
+    return 32767;
+}
+
+fn sp_ima_index_delta(nibble: i32): i32 {
+    let n: i32 = nibble & 7;
+    if (n < 4) { return -1; }
+    if (n == 4) { return 2; }
+    if (n == 5) { return 4; }
+    if (n == 6) { return 6; }
+    return 8;
+}
+
+fn sp_ima_decode_sample(nibble: i32, predictor: *i32, step_idx: *i32): i32 {
+    unsafe {
+        let step: i32 = sp_ima_step(*step_idx);
+        mut diff: i32 = step >> 3;
+        if ((nibble & 4) != 0) { diff = diff + step; }
+        if ((nibble & 2) != 0) { diff = diff + (step >> 1); }
+        if ((nibble & 1) != 0) { diff = diff + (step >> 2); }
+        mut pred: i32 = *predictor;
+        if ((nibble & 8) != 0) { pred = pred - diff; } else { pred = pred + diff; }
+        if (pred > 32767) { pred = 32767; }
+        if (pred < -32768) { pred = -32768; }
+        *predictor = pred;
+        mut idx: i32 = (*step_idx) + sp_ima_index_delta(nibble);
+        if (idx < 0) { idx = 0; }
+        if (idx > 88) { idx = 88; }
+        *step_idx = idx;
+        return pred;
+    }
+}
+
+fn sp_write_pcm16_sample(out_mem: *void, sample_index: i64, val: i32): void {
+    mut v: i32 = val;
+    if (v > 32767) { v = 32767; }
+    if (v < -32768) { v = -32768; }
+    let off: i64 = sample_index * (2 as i64);
+    sp_byte_set(out_mem, off, v & 255);
+    sp_byte_set(out_mem, off + (1 as i64), (v >> 8) & 255);
+}
+
+fn sp_read_pcm16_sample(samples: *void, sample_index: i64): i32 {
+    let off: i64 = sample_index * (2 as i64);
+    let lo: i32 = sp_byte_get(samples, off);
+    let hi: i32 = sp_byte_get(samples, off + (1 as i64));
+    mut v: i32 = lo | (hi << 8);
+    if (v >= 32768) { v = v - 65536; }
+    return v;
+}
+
+fn sp_decode_wav_ima_adpcm(buf: *SpByteBuf, data_off: i64, data_size: i64, channels: i32, sample_rate: i32, block_align: i32): SpDecodedAudio {
+    unsafe {
+        if (block_align < channels * 4) { return sp_decoded_audio_empty(); }
+        mut avail: i64 = (*buf).len - data_off;
+        if (data_size < avail) { avail = data_size; }
+        let blocks: i64 = avail / (block_align as i64);
+        if (blocks <= (0 as i64)) { return sp_decoded_audio_empty(); }
+
+        let src: *void = (*buf).data;
+        let data_bytes_per_block: i32 = block_align - (4 * channels);
+        let samples_per_block: i32 = 1 + ((data_bytes_per_block * 2) / channels);
+        let total_frames: i64 = blocks * (samples_per_block as i64);
+        let total_samples: i64 = total_frames * (channels as i64);
+        let out_bytes: i64 = ((total_samples * (2 as i64)) + (3 as i64)) & ~(3 as i64);
+        let out_mem: *void = sph_alloc(out_bytes);
+
+        mut b: i64 = 0 as i64;
+        mut out_frame: i64 = 0 as i64;
+        while (b < blocks) {
+            let boff: i64 = data_off + (b * (block_align as i64));
+            mut p0: i32 = sp_byte_get(src, boff) | (sp_byte_get(src, boff + (1 as i64)) << 8);
+            if (p0 >= 32768) { p0 = p0 - 65536; }
+            mut idx0: i32 = sp_byte_get(src, boff + (2 as i64));
+            if (idx0 > 88) { idx0 = 88; }
+
+            mut p1: i32 = p0;
+            mut idx1: i32 = idx0;
+            if (channels == 2) {
+                p1 = sp_byte_get(src, boff + (4 as i64)) | (sp_byte_get(src, boff + (5 as i64)) << 8);
+                if (p1 >= 32768) { p1 = p1 - 65536; }
+                idx1 = sp_byte_get(src, boff + (6 as i64));
+                if (idx1 > 88) { idx1 = 88; }
+            }
+
+            if (channels == 1) {
+                sp_write_pcm16_sample(out_mem, out_frame, p0);
+                out_frame = out_frame + (1 as i64);
+                mut pos: i64 = boff + (4 as i64);
+                let end_pos: i64 = boff + (block_align as i64);
+                while (pos < end_pos) {
+                    let byte_v: i32 = sp_byte_get(src, pos);
+                    sp_write_pcm16_sample(out_mem, out_frame, sp_ima_decode_sample(byte_v & 15, &p0, &idx0));
+                    out_frame = out_frame + (1 as i64);
+                    sp_write_pcm16_sample(out_mem, out_frame, sp_ima_decode_sample((byte_v >> 4) & 15, &p0, &idx0));
+                    out_frame = out_frame + (1 as i64);
+                    pos = pos + (1 as i64);
+                }
+            } else {
+                sp_write_pcm16_sample(out_mem, out_frame * (2 as i64), p0);
+                sp_write_pcm16_sample(out_mem, (out_frame * (2 as i64)) + (1 as i64), p1);
+                out_frame = out_frame + (1 as i64);
+                mut pos: i64 = boff + (8 as i64);
+                let end_pos: i64 = boff + (block_align as i64);
+                // Microsoft IMA stereo interleaves 4 bytes (8 nibbles) per channel
+                while (pos + (8 as i64) <= end_pos) {
+                    mut sub: i32 = 0;
+                    mut l_s: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+                    mut r_s: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+                    while (sub < 4) {
+                        let lb: i32 = sp_byte_get(src, pos + (sub as i64));
+                        let rb: i32 = sp_byte_get(src, pos + (4 as i64) + (sub as i64));
+                        l_s[sub * 2] = sp_ima_decode_sample(lb & 15, &p0, &idx0);
+                        l_s[(sub * 2) + 1] = sp_ima_decode_sample((lb >> 4) & 15, &p0, &idx0);
+                        r_s[sub * 2] = sp_ima_decode_sample(rb & 15, &p1, &idx1);
+                        r_s[(sub * 2) + 1] = sp_ima_decode_sample((rb >> 4) & 15, &p1, &idx1);
+                        sub = sub + 1;
+                    }
+                    mut k: i32 = 0;
+                    while (k < 8) {
+                        sp_write_pcm16_sample(out_mem, out_frame * (2 as i64), l_s[k]);
+                        sp_write_pcm16_sample(out_mem, (out_frame * (2 as i64)) + (1 as i64), r_s[k]);
+                        out_frame = out_frame + (1 as i64);
+                        k = k + 1;
+                    }
+                    pos = pos + (8 as i64);
+                }
+            }
+            b = b + (1 as i64);
+        }
+
+        return SpDecodedAudio {
+            valid: true,
+            sample_rate: sample_rate,
+            channels: channels,
+            bits_per_sample: 16,
+            frame_count: out_frame as i32,
+            samples: out_mem,
+            byte_size: out_bytes,
+        };
+    }
+}
+
+fn sp_ima_encode_sample(sample: i32, predictor: *i32, step_idx: *i32): i32 {
+    unsafe {
+        let step: i32 = sp_ima_step(*step_idx);
+        mut diff: i32 = sample - (*predictor);
+        mut nibble: i32 = 0;
+        if (diff < 0) {
+            nibble = 8;
+            diff = -diff;
+        }
+        mut vpdiff: i32 = step >> 3;
+        if (diff >= step) { nibble = nibble | 4; diff = diff - step; vpdiff = vpdiff + step; }
+        if (diff >= (step >> 1)) { nibble = nibble | 2; diff = diff - (step >> 1); vpdiff = vpdiff + (step >> 1); }
+        if (diff >= (step >> 2)) { nibble = nibble | 1; vpdiff = vpdiff + (step >> 2); }
+        if ((nibble & 8) != 0) { *predictor = (*predictor) - vpdiff; } else { *predictor = (*predictor) + vpdiff; }
+        if (*predictor > 32767) { *predictor = 32767; }
+        if (*predictor < -32768) { *predictor = -32768; }
+        mut idx: i32 = (*step_idx) + sp_ima_index_delta(nibble);
+        if (idx < 0) { idx = 0; }
+        if (idx > 88) { idx = 88; }
+        *step_idx = idx;
+        return nibble & 15;
+    }
+}
+
+// Encode PCM SpDecodedAudio into compact ~4:1 SPAC IMA-ADPCM container
+// Header (16 bytes): "SPAC"(4), sample_rate(i32 LE), channels(i32 LE), frame_count(i32 LE)
+fn sp_audio_encode_spac(audio: *SpDecodedAudio): SpByteBuf {
+    unsafe {
+        if ((audio as i64) == (0 as i64)) { return sp_byte_buf_empty(); }
+        if (!(*audio).valid || (*audio).frame_count <= 0) { return sp_byte_buf_empty(); }
+        let sr: i32 = (*audio).sample_rate;
+        let ch: i32 = (*audio).channels;
+        let fc: i32 = (*audio).frame_count;
+        let total_samples: i64 = (fc as i64) * (ch as i64);
+        mut out: SpByteBuf = sp_byte_buf_create(16 + ((total_samples + (1 as i64)) / (2 as i64)));
+        // "SPAC" = 83, 80, 65, 67
+        sp_byte_buf_append_u8(&out, 83); sp_byte_buf_append_u8(&out, 80);
+        sp_byte_buf_append_u8(&out, 65); sp_byte_buf_append_u8(&out, 67);
+        mut k: i32 = 0;
+        while (k < 4) { sp_byte_buf_append_u8(&out, (sr >> (k * 8)) & 255); k = k + 1; }
+        k = 0;
+        while (k < 4) { sp_byte_buf_append_u8(&out, (ch >> (k * 8)) & 255); k = k + 1; }
+        k = 0;
+        while (k < 4) { sp_byte_buf_append_u8(&out, (fc >> (k * 8)) & 255); k = k + 1; }
+
+        mut p0: i32 = 0; mut i0: i32 = 0;
+        mut p1: i32 = 0; mut i1: i32 = 0;
+        mut pair_byte: i32 = 0;
+        mut has_lo: bool = false;
+        mut f: i32 = 0;
+        while (f < fc) {
+            mut c: i32 = 0;
+            while (c < ch) {
+                let s: i32 = sp_read_pcm16_sample((*audio).samples, ((f as i64) * (ch as i64)) + (c as i64));
+                mut nib: i32 = 0;
+                if (c == 0) { nib = sp_ima_encode_sample(s, &p0, &i0); } else { nib = sp_ima_encode_sample(s, &p1, &i1); }
+                if (!has_lo) {
+                    pair_byte = nib & 15;
+                    has_lo = true;
+                } else {
+                    pair_byte = pair_byte | ((nib & 15) << 4);
+                    sp_byte_buf_append_u8(&out, pair_byte);
+                    has_lo = false;
+                }
+                c = c + 1;
+            }
+            f = f + 1;
+        }
+        if (has_lo) { sp_byte_buf_append_u8(&out, pair_byte); }
+        return out;
+    }
+}
+
+fn sp_decode_spac(buf: *SpByteBuf): SpDecodedAudio {
+    unsafe {
+        if ((buf as i64) == (0 as i64)) { return sp_decoded_audio_empty(); }
+        if ((*buf).len < (16 as i64)) { return sp_decoded_audio_empty(); }
+        if (!sp_wav_tag_match(buf, 0 as i64, 83, 80, 65, 67)) { return sp_decoded_audio_empty(); }
+        mut r: SpByteReader = sp_byte_reader_make(buf);
+        r.pos = 4 as i64;
+        let sr: i32 = sp_br_i32_le(&r);
+        let ch: i32 = sp_br_i32_le(&r);
+        let fc: i32 = sp_br_i32_le(&r);
+        if (sr <= 0 || fc <= 0 || (ch != 1 && ch != 2)) { return sp_decoded_audio_empty(); }
+
+        let total_samples: i64 = (fc as i64) * (ch as i64);
+        let out_bytes: i64 = ((total_samples * (2 as i64)) + (3 as i64)) & ~(3 as i64);
+        let out_mem: *void = sph_alloc(out_bytes);
+        let src: *void = (*buf).data;
+
+        mut p0: i32 = 0; mut i0: i32 = 0;
+        mut p1: i32 = 0; mut i1: i32 = 0;
+        mut pos: i64 = 16 as i64;
+        mut s_idx: i64 = 0 as i64;
+        mut f: i32 = 0;
+        mut hi_pending: bool = false;
+        mut cur_byte: i32 = 0;
+        while (f < fc) {
+            mut c: i32 = 0;
+            while (c < ch) {
+                mut nib: i32 = 0;
+                if (!hi_pending) {
+                    if (pos < (*buf).len) { cur_byte = sp_byte_get(src, pos); pos = pos + (1 as i64); } else { cur_byte = 0; }
+                    nib = cur_byte & 15;
+                    hi_pending = true;
+                } else {
+                    nib = (cur_byte >> 4) & 15;
+                    hi_pending = false;
+                }
+                mut dec: i32 = 0;
+                if (c == 0) { dec = sp_ima_decode_sample(nib, &p0, &i0); } else { dec = sp_ima_decode_sample(nib, &p1, &i1); }
+                sp_write_pcm16_sample(out_mem, s_idx, dec);
+                s_idx = s_idx + (1 as i64);
+                c = c + 1;
+            }
+            f = f + 1;
+        }
+        return SpDecodedAudio {
+            valid: true, sample_rate: sr, channels: ch, bits_per_sample: 16,
+            frame_count: fc, samples: out_mem, byte_size: out_bytes,
+        };
+    }
+}
+
+fn sp_decode_audio_buf(buf: *SpByteBuf): SpDecodedAudio {
+    unsafe {
+        if ((buf as i64) == (0 as i64)) { return sp_decoded_audio_empty(); }
+    }
+    if (sp_wav_tag_match(buf, 0 as i64, 83, 80, 65, 67)) {
+        return sp_decode_spac(buf);
+    }
+    return sp_decode_wav(buf);
+}
+
 fn sp_decode_audio_file(path: string): SpDecodedAudio {
     mut buf: SpByteBuf = sp_byte_buf_from_file(path);
     if (buf.len <= (0 as i64)) {
         sp_byte_buf_destroy(buf);
         return sp_decoded_audio_empty();
     }
-    let res: SpDecodedAudio = sp_decode_wav(&buf);
+    let res: SpDecodedAudio = sp_decode_audio_buf(&buf);
     sp_byte_buf_destroy(buf);
     return res;
+}
+
+// ============================================================================
+// Chunked Streaming Audio Reader (PCM WAV incremental disk reads)
+// ============================================================================
+
+struct SpAudioStream {
+    valid: bool,
+    fp: *void,
+    channels: i32,
+    sample_rate: i32,
+    bits_per_sample: i32,
+    frame_bytes: i32,
+    data_start: i64,
+    data_bytes: i64,
+    bytes_read: i64,
+    looping: bool,
+    scratch: *void,
+    scratch_cap: i64,
+}
+
+fn sp_audio_stream_empty(): SpAudioStream {
+    unsafe {
+        return SpAudioStream {
+            valid: false, fp: 0 as *void, channels: 0, sample_rate: 0, bits_per_sample: 0,
+            frame_bytes: 0, data_start: 0 as i64, data_bytes: 0 as i64, bytes_read: 0 as i64,
+            looping: false, scratch: 0 as *void, scratch_cap: 0 as i64,
+        };
+    }
+}
+
+fn sp_audio_stream_close(&s: SpAudioStream): void {
+    unsafe {
+        if ((s.fp as i64) != (0 as i64)) { fclose(s.fp); s.fp = 0 as *void; }
+        if ((s.scratch as i64) != (0 as i64)) { sph_free(s.scratch); s.scratch = 0 as *void; }
+    }
+    s.valid = false;
+    s.scratch_cap = 0 as i64;
+}
+
+fn sp_audio_stream_open(path: string, looping: bool): SpAudioStream {
+    unsafe {
+        let fp: *void = fopen(path, "rb");
+        if ((fp as i64) == (0 as i64)) { return sp_audio_stream_empty(); }
+        let hdr: *void = sph_alloc(64 as i64);
+        let n0: i64 = fread(hdr, 1 as i64, 12 as i64, fp);
+        if (n0 < (12 as i64)) { sph_free(hdr); fclose(fp); return sp_audio_stream_empty(); }
+        // Verify RIFF / WAVE
+        if (sp_byte_get(hdr, 0 as i64) != 82 || sp_byte_get(hdr, 1 as i64) != 73 ||
+            sp_byte_get(hdr, 2 as i64) != 70 || sp_byte_get(hdr, 3 as i64) != 70 ||
+            sp_byte_get(hdr, 8 as i64) != 87 || sp_byte_get(hdr, 9 as i64) != 65 ||
+            sp_byte_get(hdr, 10 as i64) != 86 || sp_byte_get(hdr, 11 as i64) != 69) {
+            sph_free(hdr); fclose(fp); return sp_audio_stream_empty();
+        }
+
+        mut fmt_ok: bool = false;
+        mut fmt: i32 = 0;
+        mut ch: i32 = 0;
+        mut sr: i32 = 0;
+        mut bps: i32 = 0;
+        mut data_start: i64 = 0 as i64;
+        mut data_bytes: i64 = 0 as i64;
+        mut file_pos: i64 = 12 as i64;
+
+        mut guard: i32 = 0;
+        while (guard < 32) {
+            guard = guard + 1;
+            if (fread(hdr, 1 as i64, 8 as i64, fp) < (8 as i64)) { break; }
+            file_pos = file_pos + (8 as i64);
+            let c0: i32 = sp_byte_get(hdr, 0 as i64);
+            let c1: i32 = sp_byte_get(hdr, 1 as i64);
+            let c2: i32 = sp_byte_get(hdr, 2 as i64);
+            let c3: i32 = sp_byte_get(hdr, 3 as i64);
+            let csz: i64 = (sp_byte_get(hdr, 4 as i64) | (sp_byte_get(hdr, 5 as i64) << 8) |
+                           (sp_byte_get(hdr, 6 as i64) << 16) | (sp_byte_get(hdr, 7 as i64) << 24)) as i64;
+            if (csz < (0 as i64)) { break; }
+            if (c0 == 102 && c1 == 109 && c2 == 116 && c3 == 32 && csz >= (16 as i64)) {
+                if (fread(hdr, 1 as i64, 16 as i64, fp) < (16 as i64)) { break; }
+                fmt = sp_byte_get(hdr, 0 as i64) | (sp_byte_get(hdr, 1 as i64) << 8);
+                ch = sp_byte_get(hdr, 2 as i64) | (sp_byte_get(hdr, 3 as i64) << 8);
+                sr = sp_byte_get(hdr, 4 as i64) | (sp_byte_get(hdr, 5 as i64) << 8) |
+                     (sp_byte_get(hdr, 6 as i64) << 16) | (sp_byte_get(hdr, 7 as i64) << 24);
+                bps = sp_byte_get(hdr, 14 as i64) | (sp_byte_get(hdr, 15 as i64) << 8);
+                fmt_ok = true;
+                if (csz > (16 as i64)) { fseek(fp, csz - (16 as i64), 1); }
+                file_pos = file_pos + csz;
+            } else if (c0 == 100 && c1 == 97 && c2 == 116 && c3 == 97) {
+                data_start = file_pos;
+                data_bytes = csz;
+                break;
+            } else {
+                let step: i64 = csz + (csz & (1 as i64));
+                fseek(fp, step, 1);
+                file_pos = file_pos + step;
+            }
+        }
+        sph_free(hdr);
+
+        if (!fmt_ok || fmt != 1 || data_bytes <= (0 as i64) || (ch != 1 && ch != 2) || sr <= 0 ||
+            (bps != 8 && bps != 16)) {
+            fclose(fp);
+            return sp_audio_stream_empty();
+        }
+        let fb: i32 = ch * (bps / 8);
+        let scap: i64 = 16384 as i64;
+        return SpAudioStream {
+            valid: true, fp: fp, channels: ch, sample_rate: sr, bits_per_sample: bps,
+            frame_bytes: fb, data_start: data_start, data_bytes: data_bytes,
+            bytes_read: 0 as i64, looping: looping, scratch: sph_alloc(scap), scratch_cap: scap,
+        };
+    }
+}
+
+fn sp_audio_stream_read_pcm16(&s: SpAudioStream, out_pcm16: *void, max_frames: i32): i32 {
+    if (!s.valid || max_frames <= 0 || s.frame_bytes <= 0) { return 0; }
+    unsafe {
+        if ((s.fp as i64) == (0 as i64)) { return 0; }
+        if (s.bytes_read >= s.data_bytes) {
+            if (!s.looping) { return 0; }
+            fseek(s.fp, s.data_start, 0);
+            s.bytes_read = 0 as i64;
+        }
+        let want_bytes: i64 = (max_frames as i64) * (s.frame_bytes as i64);
+        let rem: i64 = s.data_bytes - s.bytes_read;
+        mut to_read: i64 = want_bytes;
+        if (rem < to_read) { to_read = rem; }
+        if (to_read > s.scratch_cap) { to_read = (s.scratch_cap / (s.frame_bytes as i64)) * (s.frame_bytes as i64); }
+        let got: i64 = fread(s.scratch, 1 as i64, to_read, s.fp);
+        if (got <= (0 as i64)) { return 0; }
+        s.bytes_read = s.bytes_read + got;
+
+        let frames: i32 = (got / (s.frame_bytes as i64)) as i32;
+        if (s.bits_per_sample == 16) {
+            memcpy(out_pcm16, s.scratch, (frames as i64) * (s.frame_bytes as i64));
+        } else {
+            let total_s: i64 = (frames as i64) * (s.channels as i64);
+            mut i: i64 = 0 as i64;
+            while (i < total_s) {
+                let v: i32 = (sp_byte_get(s.scratch, i) - 128) << 8;
+                sp_write_pcm16_sample(out_pcm16, i, v);
+                i = i + (1 as i64);
+            }
+        }
+        return frames;
+    }
 }

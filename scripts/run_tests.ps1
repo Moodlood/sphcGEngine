@@ -41,22 +41,30 @@ try {
         New-Item -ItemType Directory -Path $binDir -Force | Out-Null
     }
 
-    # All 15 framework & studio validation suites compile and validate at -O2.
+    # All 23 framework, compatibility, and studio validation suites compile and validate at -O2.
     $tests = @(
+        @{ Path = "tests/framework/test_hal.sph";              Opt = "-O2" },
         @{ Path = "tests/framework/test_math.sph";             Opt = "-O2" },
         @{ Path = "tests/framework/test_core.sph";             Opt = "-O2" },
-        @{ Path = "tests/framework/test_tile_grid.sph";        Opt = "-O2" },
+        @{ Path = "tests/framework/test_jobs_mt.sph";          Opt = "-O2" },
         @{ Path = "tests/framework/test_engine_lifecycle.sph"; Opt = "-O2" },
         @{ Path = "tests/framework/test_scene_ecs.sph";        Opt = "-O2" },
+        @{ Path = "tests/framework/test_ecs_systems.sph";      Opt = "-O2" },
         @{ Path = "tests/framework/test_scene_mgr_events.sph"; Opt = "-O2" },
         @{ Path = "tests/framework/test_gfx.sph";              Opt = "-O2" },
+        @{ Path = "tests/framework/test_gl_pipeline.sph";      Opt = "-O2" },
         @{ Path = "tests/framework/test_gfx_bench.sph";        Opt = "-O2" },
         @{ Path = "tests/framework/test_physics.sph";          Opt = "-O2" },
         @{ Path = "tests/framework/test_assets.sph";           Opt = "-O2" },
+        @{ Path = "tests/framework/test_pak_atlas.sph";        Opt = "-O2" },
         @{ Path = "tests/framework/test_anim_audio_input.sph"; Opt = "-O2" },
+        @{ Path = "tests/framework/test_audio_stream_dsp.sph"; Opt = "-O2" },
         @{ Path = "tests/framework/test_gameplay.sph";         Opt = "-O2" },
         @{ Path = "tests/framework/test_ui.sph";               Opt = "-O2" },
+        @{ Path = "tests/framework/test_tile_grid.sph";        Opt = "-O2" },
+        @{ Path = "tests/framework/test_compat_v1.sph";        Opt = "-O2" },
         @{ Path = "tests/framework/test_studio.sph";           Opt = "-O2" },
+        @{ Path = "tests/framework/test_studio_v2.sph";        Opt = "-O2" },
         @{ Path = "tests/framework/test_perf_soak.sph";        Opt = "-O2" }
     )
 

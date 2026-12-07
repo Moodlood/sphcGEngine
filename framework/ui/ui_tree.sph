@@ -213,8 +213,44 @@ fn sp_ui_get_node(ctx: *SpUiContext, id: SpUiId): *SpUiNode {
     }
 }
 
+fn sp_ui_ctx_grow(ctx: *SpUiContext, min_cap: i32): bool {
+    unsafe {
+        if ((ctx as i64) == (0 as i64)) { return false; }
+        let old_cap: i32 = (*ctx).cap;
+        if (min_cap <= old_cap) { return true; }
+        mut new_cap: i32 = old_cap * 2;
+        if (new_cap < min_cap) { new_cap = min_cap; }
+        let nsz: i64 = sizeof(SpUiNode) as i64;
+        let mem: *SpUiNode = sph_alloc((new_cap as i64) * nsz) as *SpUiNode;
+        memset(mem as *void, 0, (new_cap as i64) * nsz);
+        memcpy(mem as *void, (*ctx).nodes as *void, (old_cap as i64) * nsz);
+        mut i: i32 = old_cap;
+        while (i < new_cap) {
+            let np: *SpUiNode = ((mem as i64) + ((i as i64) * nsz)) as *SpUiNode;
+            (*np).used = false;
+            (*np).index = i + 1;
+            (*np).generation = 1;
+            (*np).text_buf = sph_alloc(128 as i64);
+            (*np).tooltip_buf = sph_alloc(128 as i64);
+            memset((*np).text_buf, 0, 128 as i64);
+            memset((*np).tooltip_buf, 0, 128 as i64);
+            (*np).tween_alpha = 1.0 as f32;
+            (*np).tween_scale = 1.0 as f32;
+            i = i + 1;
+        }
+        sph_free((*ctx).nodes as *void);
+        (*ctx).nodes = mem;
+        (*ctx).cap = new_cap;
+        return true;
+    }
+}
+
 fn sp_ui_create_widget(ctx: *SpUiContext, kind: i32, parent_id: SpUiId): SpUiId {
     unsafe {
+        if ((ctx as i64) == (0 as i64)) { return sp_ui_id_null(); }
+        if (((*ctx).count + 1) >= (*ctx).cap) {
+            sp_ui_ctx_grow(ctx, (*ctx).cap * 2);
+        }
         let nsz: i64 = sizeof(SpUiNode) as i64;
         mut i: i32 = 1;
         while (i < (*ctx).cap) {
@@ -241,10 +277,16 @@ fn sp_ui_create_widget(ctx: *SpUiContext, kind: i32, parent_id: SpUiId): SpUiId 
                 (*np).grid_cols = 2;
                 (*np).tween_alpha = 1.0 as f32;
                 (*np).tween_scale = 1.0 as f32;
-                if (kind == sp_ui_button() || kind == sp_ui_textinput() || kind == sp_ui_slider() || kind == sp_ui_checkbox() || kind == sp_ui_dropdown()) {
+                if (kind == sp_ui_button() || kind == sp_ui_textinput() || kind == sp_ui_slider() || kind == sp_ui_checkbox() || kind == sp_ui_dropdown() || kind == sp_ui_numeric() || kind == sp_ui_tabbar() || kind == sp_ui_treeview() || kind == sp_ui_colorswatch()) {
                     (*np).focusable = true;
                 }
-                if (kind == sp_ui_scroll()) { (*np).clip_children = true; }
+                if (kind == sp_ui_scroll() || kind == sp_ui_splitpane() || kind == sp_ui_treeview()) { (*np).clip_children = true; }
+                if (kind == sp_ui_splitpane()) {
+                    (*np).value = 0.5 as f32;
+                    (*np).min_val = 0.15 as f32;
+                    (*np).max_val = 0.85 as f32;
+                    (*np).grid_cols = 0; // 0 = horizontal left/right, 1 = vertical top/bottom
+                }
 
                 // Link to parent
                 mut p_idx: i32 = (*ctx).root_idx;
@@ -356,13 +398,35 @@ fn sp_ui_layout_node(ctx: *SpUiContext, node_idx1: i32, depth: i32): void {
                     (*cp).calc_w = cw;
                     (*cp).calc_h = ch;
                     cursor_x = (*cp).calc_x + cw + (*cp).margin_r + (*np).spacing;
-                } else if ((*np).kind == sp_ui_vbox()) {
+                } else if ((*np).kind == sp_ui_vbox() || (*np).kind == sp_ui_treeview()) {
                     (*cp).calc_x = ix + (*cp).margin_l;
                     (*cp).calc_y = cursor_y + (*cp).margin_t;
                     (*cp).calc_w = cw;
                     (*cp).calc_h = ch;
                     cursor_y = (*cp).calc_y + ch + (*cp).margin_b + (*np).spacing;
                     total_content_h = total_content_h + ch + (*cp).margin_t + (*cp).margin_b + (*np).spacing;
+                } else if ((*np).kind == sp_ui_splitpane()) {
+                    mut ratio: f32 = (*np).value;
+                    if (ratio <= (0.05 as f32) || ratio >= (0.95 as f32)) { ratio = 0.5 as f32; }
+                    let gut: f32 = 6.0 as f32;
+                    if ((*np).grid_cols == 0) {
+                        let w0: f32 = sp_max_f32(16.0 as f32, (iw - gut) * ratio);
+                        let w1: f32 = sp_max_f32(16.0 as f32, iw - gut - w0);
+                        if (grid_col == 0) {
+                            (*cp).calc_x = ix; (*cp).calc_y = iy; (*cp).calc_w = w0; (*cp).calc_h = ih;
+                        } else {
+                            (*cp).calc_x = ix + w0 + gut; (*cp).calc_y = iy; (*cp).calc_w = w1; (*cp).calc_h = ih;
+                        }
+                    } else {
+                        let h0: f32 = sp_max_f32(16.0 as f32, (ih - gut) * ratio);
+                        let h1: f32 = sp_max_f32(16.0 as f32, ih - gut - h0);
+                        if (grid_col == 0) {
+                            (*cp).calc_x = ix; (*cp).calc_y = iy; (*cp).calc_w = iw; (*cp).calc_h = h0;
+                        } else {
+                            (*cp).calc_x = ix; (*cp).calc_y = iy + h0 + gut; (*cp).calc_w = iw; (*cp).calc_h = h1;
+                        }
+                    }
+                    grid_col = grid_col + 1;
                 } else if ((*np).kind == sp_ui_grid()) {
                     let cols: i32 = sp_max_i32(1, (*np).grid_cols);
                     let cell_w: f32 = (iw - ((cols - 1) as f32) * (*np).spacing) / (cols as f32);

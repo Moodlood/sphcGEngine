@@ -1,0 +1,115 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework v2.0.0 - Built-in Mixed-Case ASCII Bitmap Font
+// Full printable ASCII (32..126) 5x9 bitmask glyphs (rows 0..8, rows 7..8 are
+// descenders for g, j, p, q, y, comma, semicolon). 6x10 cell advance.
+// ============================================================================
+
+fn sp_font_builtin_row(c: i32, row: i32): i32 {
+    if (row < 0 || row > 8 || c <= 32 || c > 126) { return 0; }
+
+    // Digits 0..9
+    if (c == 48) { if (row == 0 || row == 6) { return 14; } if (row == 2) { return 19; } if (row == 3) { return 21; } if (row == 4) { return 25; } if (row <= 6) { return 17; } return 0; }
+    if (c == 49) { if (row == 0) { return 4; } if (row == 1) { return 12; } if (row == 6) { return 14; } if (row <= 5) { return 4; } return 0; }
+    if (c == 50) { if (row == 0) { return 14; } if (row == 1) { return 17; } if (row == 2) { return 1; } if (row == 3) { return 6; } if (row == 4) { return 8; } if (row == 5) { return 16; } if (row == 6) { return 31; } return 0; }
+    if (c == 51) { if (row == 0 || row == 6) { return 14; } if (row == 3) { return 6; } if (row <= 5) { return 17; } return 0; }
+    if (c == 52) { if (row <= 2) { return 17; } if (row == 3) { return 31; } if (row <= 6) { return 1; } return 0; }
+    if (c == 53) { if (row == 0) { return 31; } if (row == 1) { return 16; } if (row == 2) { return 30; } if (row == 3 || row == 4 || row == 5) { return 1; } if (row == 6) { return 30; } return 0; }
+    if (c == 54) { if (row == 0) { return 14; } if (row == 1 || row == 2) { return 16; } if (row == 3) { return 30; } if (row == 4 || row == 5) { return 17; } if (row == 6) { return 14; } return 0; }
+    if (c == 55) { if (row == 0) { return 31; } if (row == 1) { return 1; } if (row == 2) { return 2; } if (row == 3) { return 4; } if (row <= 6) { return 8; } return 0; }
+    if (c == 56) { if (row == 0 || row == 3 || row == 6) { return 14; } if (row <= 5) { return 17; } return 0; }
+    if (c == 57) { if (row == 0 || row == 3) { return 14; } if (row == 1 || row == 2) { return 17; } if (row == 4 || row == 5) { return 1; } if (row == 6) { return 14; } return 0; }
+
+    // Uppercase A..Z (rows 0..6)
+    if (c == 65) { if (row == 0) { return 14; } if (row == 3) { return 31; } if (row <= 6) { return 17; } return 0; }
+    if (c == 66) { if (row == 0 || row == 3 || row == 6) { return 30; } if (row <= 5) { return 17; } return 0; }
+    if (c == 67) { if (row == 0 || row == 6) { return 14; } if (row == 1 || row == 5) { return 17; } if (row <= 4) { return 16; } return 0; }
+    if (c == 68) { if (row == 0 || row == 6) { return 30; } if (row <= 5) { return 17; } return 0; }
+    if (c == 69) { if (row == 0 || row == 6) { return 31; } if (row == 3) { return 30; } if (row <= 5) { return 16; } return 0; }
+    if (c == 70) { if (row == 0) { return 31; } if (row == 3) { return 30; } if (row <= 6) { return 16; } return 0; }
+    if (c == 71) { if (row == 0 || row == 6) { return 14; } if (row == 1 || row == 4 || row == 5) { return 17; } if (row == 2) { return 16; } if (row == 3) { return 23; } return 0; }
+    if (c == 72) { if (row == 3) { return 31; } if (row <= 6) { return 17; } return 0; }
+    if (c == 73) { if (row == 0 || row == 6) { return 14; } if (row <= 5) { return 4; } return 0; }
+    if (c == 74) { if (row == 0) { return 15; } if (row <= 4) { return 2; } if (row == 5) { return 18; } if (row == 6) { return 12; } return 0; }
+    if (c == 75) { if (row == 0 || row == 6) { return 17; } if (row == 1 || row == 5) { return 18; } if (row == 2 || row == 4) { return 20; } if (row == 3) { return 24; } return 0; }
+    if (c == 76) { if (row == 6) { return 31; } if (row <= 5) { return 16; } return 0; }
+    if (c == 77) { if (row == 1) { return 27; } if (row == 2) { return 21; } if (row <= 6) { return 17; } return 0; }
+    if (c == 78) { if (row == 1) { return 25; } if (row == 2) { return 21; } if (row == 3) { return 19; } if (row <= 6) { return 17; } return 0; }
+    if (c == 79) { if (row == 0 || row == 6) { return 14; } if (row <= 5) { return 17; } return 0; }
+    if (c == 80) { if (row == 0 || row == 3) { return 30; } if (row == 1 || row == 2) { return 17; } if (row <= 6) { return 16; } return 0; }
+    if (c == 81) { if (row == 0) { return 14; } if (row == 5) { return 19; } if (row == 6) { return 13; } if (row <= 4) { return 17; } return 0; }
+    if (c == 82) { if (row == 0 || row == 3) { return 30; } if (row == 1 || row == 2 || row == 6) { return 17; } if (row == 4) { return 20; } if (row == 5) { return 18; } return 0; }
+    if (c == 83) { if (row == 0 || row == 3 || row == 6) { return 14; } if (row == 1 || row == 2) { return 16; } if (row == 4 || row == 5) { return 1; } return 0; }
+    if (c == 84) { if (row == 0) { return 31; } if (row <= 6) { return 4; } return 0; }
+    if (c == 85) { if (row == 6) { return 14; } if (row <= 5) { return 17; } return 0; }
+    if (c == 86) { if (row <= 4) { return 17; } if (row == 5) { return 10; } if (row == 6) { return 4; } return 0; }
+    if (c == 87) { if (row <= 3 || row == 6) { return 17; } if (row == 4) { return 21; } if (row == 5) { return 27; } return 0; }
+    if (c == 88) { if (row == 0 || row == 6) { return 17; } if (row == 1 || row == 5) { return 10; } if (row <= 4) { return 4; } return 0; }
+    if (c == 89) { if (row <= 1) { return 17; } if (row == 2) { return 10; } if (row <= 6) { return 4; } return 0; }
+    if (c == 90) { if (row == 0 || row == 6) { return 31; } if (row == 1) { return 2; } if (row == 2) { return 4; } if (row == 3) { return 8; } if (row == 4) { return 16; } if (row == 5) { return 31; } return 0; }
+
+    // Lowercase a..z (x-height rows 2..6, ascenders 0..6, descenders 7..8)
+    if (c == 97)  { if (row == 2) { return 14; } if (row == 3) { return 1; } if (row == 4 || row == 6) { return 15; } if (row == 5) { return 17; } return 0; } // a
+    if (c == 98)  { if (row <= 1) { return 16; } if (row == 2 || row == 6) { return 30; } if (row <= 5) { return 17; } return 0; } // b
+    if (c == 99)  { if (row == 2 || row == 6) { return 14; } if (row == 3 || row == 5) { return 17; } if (row == 4) { return 16; } return 0; } // c
+    if (c == 100) { if (row <= 1) { return 1; } if (row == 2 || row == 6) { return 15; } if (row <= 5) { return 17; } return 0; } // d
+    if (c == 101) { if (row == 2) { return 14; } if (row == 3) { return 17; } if (row == 4) { return 31; } if (row == 5) { return 16; } if (row == 6) { return 14; } return 0; } // e
+    if (c == 102) { if (row == 0) { return 6; } if (row == 1 || row == 3 || row == 4 || row == 5 || row == 6) { return 8; } if (row == 2) { return 28; } return 0; } // f
+    if (c == 103) { if (row == 2 || row == 6) { return 15; } if (row >= 3 && row <= 5) { return 17; } if (row == 7) { return 1; } if (row == 8) { return 14; } return 0; } // g
+    if (c == 104) { if (row <= 1) { return 16; } if (row == 2) { return 30; } if (row <= 6) { return 17; } return 0; } // h
+    if (c == 105) { if (row == 0) { return 4; } if (row == 2) { return 12; } if (row >= 3 && row <= 5) { return 4; } if (row == 6) { return 14; } return 0; } // i
+    if (c == 106) { if (row == 0) { return 2; } if (row >= 2 && row <= 6) { return 2; } if (row == 7) { return 18; } if (row == 8) { return 12; } return 0; } // j
+    if (c == 107) { if (row <= 1 || row == 4) { return 16; } if (row == 2 || row == 6) { return 18; } if (row == 3 || row == 5) { return 20; } if (row == 4) { return 24; } return 0; } // k
+    if (c == 108) { if (row <= 5) { return 8; } if (row == 6) { return 6; } return 0; } // l
+    if (c == 109) { if (row == 2) { return 26; } if (row >= 3 && row <= 6) { return 21; } return 0; } // m
+    if (c == 110) { if (row == 2) { return 30; } if (row >= 3 && row <= 6) { return 17; } return 0; } // n
+    if (c == 111) { if (row == 2 || row == 6) { return 14; } if (row >= 3 && row <= 5) { return 17; } return 0; } // o
+    if (c == 112) { if (row == 2 || row == 6) { return 30; } if (row >= 3 && row <= 5) { return 17; } if (row >= 7) { return 16; } return 0; } // p
+    if (c == 113) { if (row == 2 || row == 6) { return 15; } if (row >= 3 && row <= 5) { return 17; } if (row >= 7) { return 1; } return 0; } // q
+    if (c == 114) { if (row == 2) { return 22; } if (row == 3) { return 25; } if (row >= 4 && row <= 6) { return 16; } return 0; } // r
+    if (c == 115) { if (row == 2 || row == 4 || row == 6) { return 14; } if (row == 3) { return 16; } if (row == 5) { return 1; } return 0; } // s
+    if (c == 116) { if (row == 1 || row == 3 || row == 4 || row == 5) { return 8; } if (row == 2) { return 28; } if (row == 6) { return 6; } return 0; } // t
+    if (c == 117) { if (row >= 2 && row <= 5) { return 17; } if (row == 6) { return 15; } return 0; } // u
+    if (c == 118) { if (row >= 2 && row <= 4) { return 17; } if (row == 5) { return 10; } if (row == 6) { return 4; } return 0; } // v
+    if (c == 119) { if (row >= 2 && row <= 4) { return 17; } if (row == 5) { return 21; } if (row == 6) { return 10; } return 0; } // w
+    if (c == 120) { if (row == 2 || row == 6) { return 17; } if (row == 3 || row == 5) { return 10; } if (row == 4) { return 4; } return 0; } // x
+    if (c == 121) { if (row >= 2 && row <= 5) { return 17; } if (row == 6) { return 15; } if (row == 7) { return 1; } if (row == 8) { return 14; } return 0; } // y
+    if (c == 122) { if (row == 2 || row == 6) { return 31; } if (row == 3) { return 2; } if (row == 4) { return 4; } if (row == 5) { return 8; } return 0; } // z
+
+    // Punctuation & Symbols
+    if (c == 33)  { if (row <= 4 || row == 6) { return 4; } return 0; } // !
+    if (c == 34)  { if (row <= 2) { return 10; } return 0; } // "
+    if (c == 35)  { if (row == 1 || row == 5) { return 10; } if (row == 2 || row == 4) { return 31; } if (row == 3) { return 10; } return 0; } // #
+    if (c == 36)  { if (row == 0 || row == 6) { return 4; } if (row == 1 || row == 3 || row == 5) { return 14; } if (row == 2) { return 20; } if (row == 4) { return 5; } return 0; } // $
+    if (c == 37)  { if (row == 0) { return 25; } if (row == 1) { return 2; } if (row == 2 || row == 3) { return 4; } if (row == 4) { return 8; } if (row == 5) { return 19; } return 0; } // %
+    if (c == 38)  { if (row == 0 || row == 6) { return 12; } if (row == 1 || row == 2) { return 18; } if (row == 3) { return 12; } if (row == 4 || row == 5) { return 19; } return 0; } // &
+    if (c == 39)  { if (row <= 2) { return 4; } return 0; } // '
+    if (c == 40)  { if (row == 0 || row == 6) { return 2; } if (row == 1 || row == 5) { return 4; } if (row <= 4) { return 8; } return 0; } // (
+    if (c == 41)  { if (row == 0 || row == 6) { return 8; } if (row == 1 || row == 5) { return 4; } if (row <= 4) { return 2; } return 0; } // )
+    if (c == 42)  { if (row == 1 || row == 5) { return 10; } if (row == 2 || row == 4) { return 4; } if (row == 3) { return 31; } return 0; } // *
+    if (c == 43)  { if (row == 1 || row == 2 || row == 4 || row == 5) { return 4; } if (row == 3) { return 31; } return 0; } // +
+    if (c == 44)  { if (row == 5 || row == 6) { return 4; } if (row == 7) { return 8; } return 0; } // ,
+    if (c == 45)  { if (row == 3) { return 14; } return 0; } // -
+    if (c == 46)  { if (row == 6) { return 4; } return 0; } // .
+    if (c == 47)  { if (row == 0) { return 1; } if (row == 1) { return 2; } if (row == 2 || row == 3) { return 4; } if (row == 4) { return 8; } if (row == 5 || row == 6) { return 16; } return 0; } // /
+    if (c == 58)  { if (row == 2 || row == 4) { return 4; } return 0; } // :
+    if (c == 59)  { if (row == 2 || row == 5 || row == 6) { return 4; } if (row == 7) { return 8; } return 0; } // ;
+    if (c == 60)  { if (row == 1 || row == 5) { return 2; } if (row == 2 || row == 4) { return 4; } if (row == 3) { return 8; } return 0; } // <
+    if (c == 61)  { if (row == 2 || row == 4) { return 31; } return 0; } // =
+    if (c == 62)  { if (row == 1 || row == 5) { return 8; } if (row == 2 || row == 4) { return 4; } if (row == 3) { return 2; } return 0; } // >
+    if (c == 63)  { if (row == 0) { return 14; } if (row == 1) { return 17; } if (row == 2) { return 1; } if (row == 3) { return 6; } if (row == 4 || row == 6) { return 4; } return 0; } // ?
+    if (c == 64)  { if (row == 0 || row == 6) { return 14; } if (row == 1) { return 17; } if (row == 2 || row == 3) { return 21; } if (row == 4) { return 23; } if (row == 5) { return 16; } return 0; } // @
+    if (c == 91)  { if (row == 0 || row == 6) { return 14; } if (row <= 5) { return 8; } return 0; } // [
+    if (c == 92)  { if (row == 0) { return 16; } if (row == 1) { return 8; } if (row == 2 || row == 3) { return 4; } if (row == 4) { return 2; } if (row == 5 || row == 6) { return 1; } return 0; } // '\'
+    if (c == 93)  { if (row == 0 || row == 6) { return 14; } if (row <= 5) { return 2; } return 0; } // ]
+    if (c == 94)  { if (row == 0) { return 4; } if (row == 1) { return 10; } if (row == 2) { return 17; } return 0; } // ^
+    if (c == 95)  { if (row == 7) { return 31; } return 0; } // _
+    if (c == 96)  { if (row == 0) { return 8; } if (row == 1) { return 4; } return 0; } // `
+    if (c == 123) { if (row == 0 || row == 6) { return 6; } if (row == 1 || row == 2 || row == 4 || row == 5) { return 4; } if (row == 3) { return 12; } return 0; } // {
+    if (c == 124) { if (row <= 7) { return 4; } return 0; } // |
+    if (c == 125) { if (row == 0 || row == 6) { return 12; } if (row == 1 || row == 2 || row == 4 || row == 5) { return 4; } if (row == 3) { return 6; } return 0; } // }
+    if (c == 126) { if (row == 2) { return 13; } if (row == 3) { return 22; } return 0; } // ~
+    return 0;
+}
+

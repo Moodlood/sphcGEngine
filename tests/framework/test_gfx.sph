@@ -196,15 +196,17 @@ fn main(): i32 {
     assert_true(max_diff < (0.0001 as f32), "FAIL: SIMD vs scalar lightmap parity > 1e-4", fails);
 
     // Shadow occlusion test: wall at tile col=2 (x=32..48) blocks light at x=16 from reaching x=52
-    mut grid: SpTileGrid = sp_tile_grid_create(4, 4, 16);
-    sp_tile_grid_set(grid, 2, 1, 1);
-    sp_tile_grid_set(grid, 2, 2, 1);
-    sp_lightmap_clear(lm_simd, 0.0 as f32, 0.0 as f32, 0.0 as f32);
-    mut sh_light: SpLight2DEx = sp_light_ex_point(16.0 as f32, 28.0 as f32, 48.0 as f32, 1.0 as f32);
-    sh_light.cast_shadows = true;
-    mut occ_grid = SpOcclusionGrid { grid: &grid, solid_min: 1, solid_max: 1, layer_mask: -1 };
-    sp_lightmap_accumulate_occluded(&lm_simd, &sh_light, &occ_grid);
     unsafe {
+        let occ_tiles: *i32 = sph_alloc((16 as i64) * (4 as i64)) as *i32;
+        memset(occ_tiles as *void, 0, (16 as i64) * (4 as i64));
+        *(((occ_tiles as i64) + (((1 * 4 + 2) * 4) as i64)) as *i32) = 1;
+        *(((occ_tiles as i64) + (((2 * 4 + 2) * 4) as i64)) as *i32) = 1;
+        sp_lightmap_clear(lm_simd, 0.0 as f32, 0.0 as f32, 0.0 as f32);
+        mut sh_light: SpLight2DEx = sp_light_ex_point(16.0 as f32, 28.0 as f32, 48.0 as f32, 1.0 as f32);
+        sh_light.cast_shadows = true;
+        mut occ_grid: SpOcclusionGrid = sp_occlusion_from_raw(occ_tiles, 4, 4, 16, 1, 1, -1);
+        sp_lightmap_accumulate_occluded(&lm_simd, &sh_light, &occ_grid);
+        sph_free(occ_tiles as *void);
         let lit_front: f32 = *(((lm_simd.r_buf as i64) + (((28 * 64 + 24) * 4) as i64)) as *f32);
         let lit_behind: f32 = *(((lm_simd.r_buf as i64) + (((28 * 64 + 54) * 4) as i64)) as *f32);
         assert_true(lit_front > (0.5 as f32), "FAIL: unoccluded pixel dark", fails);
@@ -253,7 +255,6 @@ fn main(): i32 {
     // 6. Teardown & Zero Heap Leak Verification
     // ------------------------------------------------------------------------
     sp_texture_destroy(ntex);
-    sp_tile_grid_destroy(grid);
     sp_lightmap_destroy(lm_simd);
     sp_lightmap_destroy(lm_scal);
     gl_be.destroy();

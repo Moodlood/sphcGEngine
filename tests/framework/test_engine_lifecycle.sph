@@ -27,7 +27,7 @@ class HeadlessTestApp implements SpGameApp {
         this.update_ticks = this.update_ticks + 1;
     }
 
-    fn on_render(ctx: *SpEngineContext): void {
+    fn on_render(ctx: *SpEngineContext, alpha: f32): void {
         // Not called in headless mode
     }
 
@@ -96,9 +96,10 @@ fn main(): i32 {
     });
     sp_lightmap_destroy(lm);
 
-    mut grid: SpSpatialGrid = sp_spatial_grid_create(256, 256, 64, 8);
-    sp_spatial_grid_insert(grid, 1, sp_aabb_create(10.0 as f32, 10.0 as f32, 20.0 as f32, 20.0 as f32));
-    sp_spatial_grid_destroy(grid);
+    mut sh: SpSpatialHash = sp_spatial_hash_create(64.0 as f32, 64, 128, 32);
+    mut ab = sp_aabb_create(10.0 as f32, 10.0 as f32, 20.0 as f32, 20.0 as f32);
+    sp_spatial_hash_insert(&sh, 1, &ab);
+    sp_spatial_hash_destroy(sh);
 
     app.on_shutdown(&ctx);
     if (!app.shutdown_called) {

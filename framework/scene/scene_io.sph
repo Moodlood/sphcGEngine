@@ -1,56 +1,62 @@
 <?php
 
 // ============================================================================
-// SantientPHP 2D Game Framework - Deterministic Scene Serialization (.spscene)
-// Zero-leak ASCII format saving & restoring entities, hierarchy & components.
-// Uses sp_byte_get/set + flat ECS fields + explicit SpEntityId slot stores.
+// SantientPHP 2D Game Framework v2.0.0 - Scene Serialization (.spscene v1 & v2)
+// Zero-leak ASCII format saving & restoring entities, hierarchy, all 11
+// built-in components, asset paths, plus in-memory buffer snapshots for
+// Studio Playtest Sandbox and atomic file replacement on save.
 // ============================================================================
 
 import "../core/runtime_ffi.sph";
 import "../core/fmt.sph";
+import "../platform/hal.sph";
 import "../math/vec.sph";
 import "../math/geom.sph";
 import "object.sph";
 import "ecs.sph";
 import "transform_system.sph";
 
-fn sp_sio_write_line(buf: SpFmtBuf, stream: *void): void {
+fn sp_sio_append_cstr_sanitized(&buf: SpFmtBuf, cptr: *void, max_len: i32): void {
     unsafe {
-        fwrite(buf.ptr as *void, 1 as i64, buf.len, stream);
+        if ((cptr as i64) == (0 as i64)) { return; }
+        mut i: i32 = 0;
+        while (i < max_len) {
+            let c: i32 = sp_byte_get(cptr, i as i64);
+            if (c == 0) { break; }
+            if (c != 10 && c != 13 && c != 124) {
+                sp_fmt_push_byte(buf, c);
+            }
+            i = i + 1;
+        }
     }
 }
 
 fn sp_sio_append_entity_name(&buf: SpFmtBuf, tbl: *SpObjectTable, id: SpEntityId): void {
     let nptr: *u8 = sp_obj_get_name_ptr(tbl, id);
+    unsafe { sp_sio_append_cstr_sanitized(buf, nptr as *void, 31); }
+}
+
+fn sp_sio_copy_cstr_slice(dst: *void, max_cap: i32, line_ptr: *void, s: i32, e: i32): void {
+    mut count: i32 = e - s;
+    if (count > max_cap - 1) { count = max_cap - 1; }
+    if (count < 0) { count = 0; }
     unsafe {
-        if ((nptr as i64) == (0 as i64)) { return; }
-        mut i: i64 = 0 as i64;
-        while (i < (31 as i64)) {
-            let c: i32 = sp_byte_get(nptr as *void, i);
-            if (c == 0) { break; }
-            if (c != 10 && c != 13 && c != 124) {
-                sp_fmt_push_byte(buf, c);
-            }
-            i = i + (1 as i64);
+        mut i: i32 = 0;
+        while (i < count) {
+            sp_byte_set(dst, i as i64, sp_byte_get(line_ptr, (s + i) as i64));
+            i = i + 1;
         }
+        sp_byte_set(dst, count as i64, 0);
     }
 }
 
-fn sp_scene_save_file(ecs: SpEcsWorld, scene_name: string, path: string): bool {
-    mut line: SpFmtBuf = sp_fmt_create(512 as i64);
+fn sp_scene_save_buffer(ecs: SpEcsWorld, scene_name: string, &out_buf: SpFmtBuf): bool {
+    sp_fmt_reset(out_buf);
+    sp_fmt_append_str(out_buf, "SCENE|");
+    sp_fmt_append_str(out_buf, scene_name);
+    sp_fmt_append_str(out_buf, "|2\n");
+
     unsafe {
-        let f: *void = fopen(path, "wb");
-        if ((f as i64) == (0 as i64)) {
-            sp_fmt_destroy(line);
-            return false;
-        }
-
-        sp_fmt_reset(line);
-        sp_fmt_append_str(line, "SCENE|");
-        sp_fmt_append_str(line, scene_name);
-        sp_fmt_append_str(line, "|1\n");
-        sp_sio_write_line(line, f);
-
         let hw: i32 = (*ecs.objects).high_water;
         mut s: i32 = 0;
         while (s < hw) {
@@ -61,136 +67,206 @@ fn sp_scene_save_file(ecs: SpEcsWorld, scene_name: string, path: string): bool {
                 mut vis: i32 = 0; if (sp_obj_is_visible(ecs.objects, id)) { vis = 1; }
                 mut prs: i32 = 0; if (sp_obj_is_persistent(ecs.objects, id)) { prs = 1; }
 
-                // ENT|slot|name|tag|layer|active|visible|persistent|parent_slot
-                sp_fmt_reset(line);
-                sp_fmt_append_str(line, "ENT|");
-                sp_fmt_append_i32(line, s);
-                sp_fmt_push_byte(line, 124);
-                sp_sio_append_entity_name(line, ecs.objects, id);
-                sp_fmt_push_byte(line, 124);
-                sp_fmt_append_i32(line, sp_obj_get_tag(ecs.objects, id));
-                sp_fmt_push_byte(line, 124);
-                sp_fmt_append_i32(line, sp_obj_get_layer(ecs.objects, id));
-                sp_fmt_push_byte(line, 124);
-                sp_fmt_append_i32(line, act);
-                sp_fmt_push_byte(line, 124);
-                sp_fmt_append_i32(line, vis);
-                sp_fmt_push_byte(line, 124);
-                sp_fmt_append_i32(line, prs);
-                sp_fmt_push_byte(line, 124);
-                sp_fmt_append_i32(line, p_id.index);
-                sp_fmt_push_byte(line, 10);
-                sp_sio_write_line(line, f);
+                sp_fmt_append_str(out_buf, "ENT|");
+                sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                sp_sio_append_entity_name(out_buf, ecs.objects, id); sp_fmt_push_byte(out_buf, 124);
+                sp_fmt_append_i32(out_buf, sp_obj_get_tag(ecs.objects, id)); sp_fmt_push_byte(out_buf, 124);
+                sp_fmt_append_i32(out_buf, sp_obj_get_layer(ecs.objects, id)); sp_fmt_push_byte(out_buf, 124);
+                sp_fmt_append_i32(out_buf, act); sp_fmt_push_byte(out_buf, 124);
+                sp_fmt_append_i32(out_buf, vis); sp_fmt_push_byte(out_buf, 124);
+                sp_fmt_append_i32(out_buf, prs); sp_fmt_push_byte(out_buf, 124);
+                sp_fmt_append_i32(out_buf, p_id.index); sp_fmt_push_byte(out_buf, 10);
 
                 let xf: *SpTransformComp = sp_ecs_get_transform(ecs, id);
                 if ((xf as i64) != (0 as i64)) {
-                    sp_fmt_reset(line);
-                    sp_fmt_append_str(line, "XFORM|");
-                    sp_fmt_append_i32(line, s);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*xf).local_x, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*xf).local_y, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*xf).local_rot, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*xf).local_sx, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*xf).local_sy, 4);
-                    sp_fmt_push_byte(line, 10);
-                    sp_sio_write_line(line, f);
+                    sp_fmt_append_str(out_buf, "XFORM|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*xf).local_x, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*xf).local_y, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*xf).local_rot, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*xf).local_sx, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*xf).local_sy, 4); sp_fmt_push_byte(out_buf, 10);
                 }
 
                 let spr: *SpSpriteComp = sp_ecs_get_sprite(ecs, id);
                 if ((spr as i64) != (0 as i64)) {
                     mut fx: i32 = 0; if ((*spr).flip_x) { fx = 1; }
                     mut fy: i32 = 0; if ((*spr).flip_y) { fy = 1; }
-                    sp_fmt_reset(line);
-                    sp_fmt_append_str(line, "SPR|");
-                    sp_fmt_append_i32(line, s);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).texture_id);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).src_x);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).src_y);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).src_w);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).src_h);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).color);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, fx);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, fy);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).layer);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*spr).sort_order);
-                    sp_fmt_push_byte(line, 10);
-                    sp_sio_write_line(line, f);
+                    sp_fmt_append_str(out_buf, "SPR|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).texture_id); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).src_x); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).src_y); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).src_w); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).src_h); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).color); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, fx); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, fy); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).layer); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*spr).sort_order); sp_fmt_push_byte(out_buf, 124);
+                    sp_sio_append_cstr_sanitized(out_buf, &((*spr).asset_path[0]) as *void, 63);
+                    sp_fmt_push_byte(out_buf, 10);
                 }
 
                 let rb: *SpRigidBodyComp = sp_ecs_get_rigidbody(ecs, id);
                 if ((rb as i64) != (0 as i64)) {
-                    sp_fmt_reset(line);
-                    sp_fmt_append_str(line, "RB|");
-                    sp_fmt_append_i32(line, s);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*rb).body_kind);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*rb).vel_x, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*rb).vel_y, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*rb).mass, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*rb).gravity_scale, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*rb).drag, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*rb).restitution, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*rb).friction, 4);
-                    sp_fmt_push_byte(line, 10);
-                    sp_sio_write_line(line, f);
+                    sp_fmt_append_str(out_buf, "RB|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*rb).body_kind); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*rb).vel_x, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*rb).vel_y, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*rb).mass, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*rb).gravity_scale, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*rb).drag, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*rb).restitution, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*rb).friction, 4); sp_fmt_push_byte(out_buf, 10);
                 }
 
                 let col: *SpColliderComp = sp_ecs_get_collider(ecs, id);
                 if ((col as i64) != (0 as i64)) {
                     mut tr: i32 = 0; if ((*col).is_trigger) { tr = 1; }
-                    sp_fmt_reset(line);
-                    sp_fmt_append_str(line, "COL|");
-                    sp_fmt_append_i32(line, s);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*col).shape_kind);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*col).offset_x, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*col).offset_y, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*col).size_w, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*col).size_h, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_f32(line, (*col).radius, 4);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*col).layer_mask);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, (*col).collide_mask);
-                    sp_fmt_push_byte(line, 124);
-                    sp_fmt_append_i32(line, tr);
-                    sp_fmt_push_byte(line, 10);
-                    sp_sio_write_line(line, f);
+                    sp_fmt_append_str(out_buf, "COL|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*col).shape_kind); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*col).offset_x, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*col).offset_y, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*col).size_w, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*col).size_h, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*col).radius, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*col).layer_mask); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*col).collide_mask); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, tr); sp_fmt_push_byte(out_buf, 10);
+                }
+
+                let an: *SpAnimatorComp = sp_ecs_get_animator(ecs, id);
+                if ((an as i64) != (0 as i64)) {
+                    mut lp: i32 = 0; if ((*an).looping) { lp = 1; }
+                    mut pl: i32 = 0; if ((*an).playing) { pl = 1; }
+                    sp_fmt_append_str(out_buf, "ANIM|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*an).sheet_rows); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*an).sheet_cols); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*an).current_clip); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*an).frame_count); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*an).frame_duration, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, lp); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, pl); sp_fmt_push_byte(out_buf, 10);
+                }
+
+                let au: *SpAudioSourceComp = sp_ecs_get_audio(ecs, id);
+                if ((au as i64) != (0 as i64)) {
+                    mut lp: i32 = 0; if ((*au).looping) { lp = 1; }
+                    mut sp_f: i32 = 0; if ((*au).spatial) { sp_f = 1; }
+                    sp_fmt_append_str(out_buf, "AUDIO|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*au).clip_id); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*au).volume, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*au).pitch, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, lp); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, sp_f); sp_fmt_push_byte(out_buf, 124);
+                    sp_sio_append_cstr_sanitized(out_buf, &((*au).asset_path[0]) as *void, 63);
+                    sp_fmt_push_byte(out_buf, 10);
+                }
+
+                let em: *SpParticleEmitterComp = sp_ecs_get_emitter(ecs, id);
+                if ((em as i64) != (0 as i64)) {
+                    sp_fmt_append_str(out_buf, "EMIT|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*em).rate, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*em).life, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*em).speed_min, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*em).speed_max, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*em).color); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*em).burst_count); sp_fmt_push_byte(out_buf, 10);
+                }
+
+                let cam: *SpCameraComp = sp_ecs_get_camera(ecs, id);
+                if ((cam as i64) != (0 as i64)) {
+                    mut pri: i32 = 0; if ((*cam).is_primary) { pri = 1; }
+                    sp_fmt_append_str(out_buf, "CAM|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*cam).zoom, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*cam).vp_w); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*cam).vp_h); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, pri); sp_fmt_push_byte(out_buf, 10);
+                }
+
+                let lgt: *SpLight2DComp = sp_ecs_get_light(ecs, id);
+                if ((lgt as i64) != (0 as i64)) {
+                    mut cs: i32 = 0; if ((*lgt).cast_shadows) { cs = 1; }
+                    sp_fmt_append_str(out_buf, "LIGHT|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*lgt).kind); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*lgt).radius, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*lgt).r, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*lgt).g, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*lgt).b, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*lgt).intensity, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, cs); sp_fmt_push_byte(out_buf, 10);
+                }
+
+                let tmc: *SpTilemapComp = sp_ecs_get_tilemap(ecs, id);
+                if ((tmc as i64) != (0 as i64)) {
+                    mut sy: i32 = 0; if ((*tmc).sync_physics) { sy = 1; }
+                    sp_fmt_append_str(out_buf, "TMAP|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*tmc).cols); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*tmc).rows); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*tmc).tile_w); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*tmc).tile_h); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*tmc).texture_id); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*tmc).tileset_cols); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, sy); sp_fmt_push_byte(out_buf, 124);
+                    sp_sio_append_cstr_sanitized(out_buf, &((*tmc).asset_path[0]) as *void, 63);
+                    sp_fmt_push_byte(out_buf, 10);
+                }
+
+                let scr: *SpTagScriptComp = sp_ecs_get_script(ecs, id);
+                if ((scr as i64) != (0 as i64)) {
+                    sp_fmt_append_str(out_buf, "SCRIPT|");
+                    sp_fmt_append_i32(out_buf, s); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*scr).script_id); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*scr).state_i0); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_i32(out_buf, (*scr).state_i1); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*scr).param_f0, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_fmt_append_f32(out_buf, (*scr).param_f1, 4); sp_fmt_push_byte(out_buf, 124);
+                    sp_sio_append_cstr_sanitized(out_buf, &((*scr).script_name[0]) as *void, 31);
+                    sp_fmt_push_byte(out_buf, 10);
                 }
             }
             s = s + 1;
         }
-        fclose(f);
     }
-    sp_fmt_destroy(line);
     return true;
+}
+
+fn sp_scene_save_file(ecs: SpEcsWorld, scene_name: string, path: string): bool {
+    mut buf: SpFmtBuf = sp_fmt_create(4096 as i64);
+    sp_scene_save_buffer(ecs, scene_name, buf);
+    mut ok: bool = false;
+    unsafe {
+        let tmp_path: string = path + ".tmp";
+        let f: *void = fopen(tmp_path, "wb");
+        if ((f as i64) != (0 as i64)) {
+            let wn: i64 = fwrite(buf.ptr as *void, 1 as i64, buf.len, f);
+            fclose(f);
+            if (wn == buf.len) {
+                if (sp_hal_atomic_replace_file(tmp_path, path)) {
+                    ok = true;
+                }
+            }
+        }
+        if (!ok) {
+            let f2: *void = fopen(path, "wb");
+            if ((f2 as i64) != (0 as i64)) {
+                let wn2: i64 = fwrite(buf.ptr as *void, 1 as i64, buf.len, f2);
+                fclose(f2);
+                ok = (wn2 == buf.len);
+            }
+        }
+    }
+    sp_fmt_destroy(buf);
+    return ok;
 }
 
 // --- Zero-leak line parser helpers ---
@@ -211,7 +287,7 @@ fn sp_sio_field_bounds(ptr: *void, line_len: i32, field_idx: i32, &out_start: i3
     while (i <= line_len) {
         mut is_sep: bool = (i == line_len);
         if (!is_sep) {
-            is_sep = sp_byte_get(ptr, i as i64) == 124; // '|'
+            is_sep = sp_byte_get(ptr, i as i64) == 124;
         }
         if (is_sep) {
             if (cur_field == field_idx) {
@@ -319,19 +395,264 @@ fn sp_sio_read_id(id_map: *SpEntityId, slot: i32): SpEntityId {
     }
 }
 
+fn sp_sio_parse_line(&ecs: SpEcsWorld, line_raw: *void, len: i32, id_map: *SpEntityId, parent_slots: *i32, map_cap: i32, &out_scene_name: SpFmtBuf): void {
+    mut ks: i32 = 0; mut ke: i32 = 0;
+    if (len <= 0 || !sp_sio_field_bounds(line_raw, len, 0, ks, ke)) { return; }
+
+    unsafe {
+        if (sp_sio_field_eq(line_raw, ks, ke, "SCENE")) {
+            mut ns: i32 = 0; mut ne: i32 = 0;
+            if (sp_sio_field_bounds(line_raw, len, 1, ns, ne)) {
+                sp_fmt_reset(out_scene_name);
+                mut k: i32 = ns;
+                while (k < ne) {
+                    sp_fmt_push_byte(out_scene_name, sp_byte_get(line_raw, k as i64));
+                    k = k + 1;
+                }
+            }
+        } else if (sp_sio_field_eq(line_raw, ks, ke, "ENT")) {
+            let old_slot: i32 = sp_sio_field_i32(line_raw, len, 1);
+            if (old_slot >= 0 && old_slot < map_cap) {
+                let new_id: SpEntityId = sp_ecs_create_entity(ecs, "");
+                if (!sp_entity_is_null(new_id)) {
+                    mut ns: i32 = 0; mut ne: i32 = 0;
+                    if (sp_sio_field_bounds(line_raw, len, 2, ns, ne)) {
+                        sp_sio_copy_name_slice((*ecs.objects).names, new_id.index, line_raw, ns, ne);
+                    }
+                    sp_obj_set_tag(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 3));
+                    sp_obj_set_layer(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 4));
+                    sp_obj_set_active(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 5) != 0);
+                    sp_obj_set_visible(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 6) != 0);
+                    sp_obj_set_persistent(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 7) != 0);
+                    let ip: *SpEntityId = ((id_map as i64) + ((old_slot as i64) * (8 as i64))) as *SpEntityId;
+                    (*ip).index = new_id.index;
+                    (*ip).generation = new_id.generation;
+                    *(((parent_slots as i64) + ((old_slot as i64) * (4 as i64))) as *i32) = sp_sio_field_i32(line_raw, len, 8);
+                }
+            }
+        } else {
+            let old_slot: i32 = sp_sio_field_i32(line_raw, len, 1);
+            if (old_slot < 0 || old_slot >= map_cap) { return; }
+            let target: SpEntityId = sp_sio_read_id(id_map, old_slot);
+            if (!sp_ecs_is_alive(ecs, target)) { return; }
+
+            if (sp_sio_field_eq(line_raw, ks, ke, "XFORM")) {
+                mut xf: SpTransformComp = sp_transform_comp_default();
+                xf.local_x = sp_sio_field_f32(line_raw, len, 2);
+                xf.local_y = sp_sio_field_f32(line_raw, len, 3);
+                xf.local_rot = sp_sio_field_f32(line_raw, len, 4);
+                xf.local_sx = sp_sio_field_f32(line_raw, len, 5);
+                xf.local_sy = sp_sio_field_f32(line_raw, len, 6);
+                sp_ecs_add_transform(ecs, target, xf);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "SPR")) {
+                let src = sp_recti(
+                    sp_sio_field_i32(line_raw, len, 3), sp_sio_field_i32(line_raw, len, 4),
+                    sp_sio_field_i32(line_raw, len, 5), sp_sio_field_i32(line_raw, len, 6)
+                );
+                mut spr: SpSpriteComp = sp_sprite_comp_default(sp_sio_field_i32(line_raw, len, 2), src);
+                spr.color = sp_sio_field_i32(line_raw, len, 7);
+                spr.flip_x = sp_sio_field_i32(line_raw, len, 8) != 0;
+                spr.flip_y = sp_sio_field_i32(line_raw, len, 9) != 0;
+                spr.layer = sp_sio_field_i32(line_raw, len, 10);
+                spr.sort_order = sp_sio_field_i32(line_raw, len, 11);
+                mut ps: i32 = 0; mut pe: i32 = 0;
+                if (sp_sio_field_bounds(line_raw, len, 12, ps, pe)) {
+                    sp_sio_copy_cstr_slice(&(spr.asset_path[0]) as *void, 64, line_raw, ps, pe);
+                }
+                sp_ecs_add_sprite(ecs, target, spr);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "RB")) {
+                mut rb: SpRigidBodyComp = sp_rigidbody_comp_default(
+                    sp_sio_field_i32(line_raw, len, 2),
+                    sp_sio_field_f32(line_raw, len, 5)
+                );
+                rb.vel_x = sp_sio_field_f32(line_raw, len, 3);
+                rb.vel_y = sp_sio_field_f32(line_raw, len, 4);
+                rb.gravity_scale = sp_sio_field_f32(line_raw, len, 6);
+                rb.drag = sp_sio_field_f32(line_raw, len, 7);
+                rb.restitution = sp_sio_field_f32(line_raw, len, 8);
+                rb.friction = sp_sio_field_f32(line_raw, len, 9);
+                sp_ecs_add_rigidbody(ecs, target, rb);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "COL")) {
+                mut col = sp_collider_comp_aabb(
+                    sp_sio_field_f32(line_raw, len, 3), sp_sio_field_f32(line_raw, len, 4),
+                    sp_sio_field_f32(line_raw, len, 5), sp_sio_field_f32(line_raw, len, 6),
+                    sp_sio_field_i32(line_raw, len, 10) != 0
+                );
+                col.shape_kind = sp_sio_field_i32(line_raw, len, 2);
+                col.radius = sp_sio_field_f32(line_raw, len, 7);
+                col.layer_mask = sp_sio_field_i32(line_raw, len, 8);
+                col.collide_mask = sp_sio_field_i32(line_raw, len, 9);
+                sp_ecs_add_collider(ecs, target, col);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "ANIM")) {
+                let an = SpAnimatorComp {
+                    sheet_rows: sp_sio_field_i32(line_raw, len, 2),
+                    sheet_cols: sp_sio_field_i32(line_raw, len, 3),
+                    current_clip: sp_sio_field_i32(line_raw, len, 4),
+                    current_frame: 0,
+                    frame_count: sp_sio_field_i32(line_raw, len, 5),
+                    frame_duration: sp_sio_field_f32(line_raw, len, 6),
+                    timer: 0.0 as f32,
+                    looping: sp_sio_field_i32(line_raw, len, 7) != 0,
+                    playing: sp_sio_field_i32(line_raw, len, 8) != 0,
+                    finished: false,
+                    enabled: true,
+                };
+                sp_ecs_add_animator(ecs, target, an);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "AUDIO")) {
+                mut au = SpAudioSourceComp {
+                    clip_id: sp_sio_field_i32(line_raw, len, 2),
+                    volume: sp_sio_field_f32(line_raw, len, 3),
+                    pitch: sp_sio_field_f32(line_raw, len, 4),
+                    looping: sp_sio_field_i32(line_raw, len, 5) != 0,
+                    playing: false,
+                    spatial: sp_sio_field_i32(line_raw, len, 6) != 0,
+                    enabled: true,
+                    voice_idx: -1, voice_gen: 0,
+                    asset_path: [0 as u8; 64],
+                };
+                mut ps: i32 = 0; mut pe: i32 = 0;
+                if (sp_sio_field_bounds(line_raw, len, 7, ps, pe)) {
+                    sp_sio_copy_cstr_slice(&(au.asset_path[0]) as *void, 64, line_raw, ps, pe);
+                }
+                sp_ecs_add_audio(ecs, target, au);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "EMIT")) {
+                let em = SpParticleEmitterComp {
+                    rate: sp_sio_field_f32(line_raw, len, 2),
+                    timer: 0.0 as f32,
+                    life: sp_sio_field_f32(line_raw, len, 3),
+                    speed_min: sp_sio_field_f32(line_raw, len, 4),
+                    speed_max: sp_sio_field_f32(line_raw, len, 5),
+                    color: sp_sio_field_i32(line_raw, len, 6),
+                    burst_count: sp_sio_field_i32(line_raw, len, 7),
+                    enabled: true,
+                };
+                sp_ecs_add_emitter(ecs, target, em);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "CAM")) {
+                let cam = SpCameraComp {
+                    zoom: sp_sio_field_f32(line_raw, len, 2),
+                    vp_x: 0, vp_y: 0,
+                    vp_w: sp_sio_field_i32(line_raw, len, 3),
+                    vp_h: sp_sio_field_i32(line_raw, len, 4),
+                    bounds_min_x: 0.0 as f32, bounds_min_y: 0.0 as f32,
+                    bounds_max_x: 0.0 as f32, bounds_max_y: 0.0 as f32,
+                    follow_index: -1, follow_gen: 0,
+                    shake_trauma: 0.0 as f32,
+                    is_primary: sp_sio_field_i32(line_raw, len, 5) != 0,
+                    enabled: true,
+                };
+                sp_ecs_add_camera(ecs, target, cam);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "LIGHT")) {
+                mut lgt = sp_light_comp_default(
+                    sp_sio_field_f32(line_raw, len, 3),
+                    sp_sio_field_f32(line_raw, len, 4),
+                    sp_sio_field_f32(line_raw, len, 5),
+                    sp_sio_field_f32(line_raw, len, 6),
+                    sp_sio_field_f32(line_raw, len, 7)
+                );
+                lgt.kind = sp_sio_field_i32(line_raw, len, 2);
+                lgt.cast_shadows = sp_sio_field_i32(line_raw, len, 8) != 0;
+                sp_ecs_add_light(ecs, target, lgt);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "TMAP")) {
+                mut tm = sp_tilemap_comp_default(
+                    sp_sio_field_i32(line_raw, len, 2),
+                    sp_sio_field_i32(line_raw, len, 3),
+                    sp_sio_field_i32(line_raw, len, 4),
+                    sp_sio_field_i32(line_raw, len, 5)
+                );
+                tm.texture_id = sp_sio_field_i32(line_raw, len, 6);
+                tm.tileset_cols = sp_sio_field_i32(line_raw, len, 7);
+                tm.sync_physics = sp_sio_field_i32(line_raw, len, 8) != 0;
+                mut ps: i32 = 0; mut pe: i32 = 0;
+                if (sp_sio_field_bounds(line_raw, len, 9, ps, pe)) {
+                    sp_sio_copy_cstr_slice(&(tm.asset_path[0]) as *void, 64, line_raw, ps, pe);
+                }
+                sp_ecs_add_tilemap(ecs, target, tm);
+            } else if (sp_sio_field_eq(line_raw, ks, ke, "SCRIPT")) {
+                mut scr = sp_script_comp_default(sp_sio_field_i32(line_raw, len, 2));
+                scr.state_i0 = sp_sio_field_i32(line_raw, len, 3);
+                scr.state_i1 = sp_sio_field_i32(line_raw, len, 4);
+                scr.param_f0 = sp_sio_field_f32(line_raw, len, 5);
+                scr.param_f1 = sp_sio_field_f32(line_raw, len, 6);
+                mut ps: i32 = 0; mut pe: i32 = 0;
+                if (sp_sio_field_bounds(line_raw, len, 7, ps, pe)) {
+                    sp_sio_copy_cstr_slice(&(scr.script_name[0]) as *void, 32, line_raw, ps, pe);
+                }
+                sp_ecs_add_script(ecs, target, scr);
+            }
+        }
+    }
+}
+
+fn sp_scene_load_buffer(&ecs: SpEcsWorld, src_buf: SpFmtBuf, &out_scene_name: SpFmtBuf): bool {
+    unsafe {
+        if ((src_buf.ptr as i64) == (0 as i64) || src_buf.len <= (0 as i64)) { return false; }
+        let map_cap: i32 = sp_max_i32(ecs.max_entities, 1024);
+        let id_map: *SpEntityId = sph_alloc((map_cap as i64) * (8 as i64)) as *SpEntityId;
+        let parent_slots: *i32 = sph_alloc((map_cap as i64) * (4 as i64)) as *i32;
+
+        mut i: i32 = 0;
+        while (i < map_cap) {
+            let ip: *SpEntityId = ((id_map as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            (*ip).index = -1;
+            (*ip).generation = 0;
+            *(((parent_slots as i64) + ((i as i64) * (4 as i64))) as *i32) = -1;
+            i = i + 1;
+        }
+
+        let line_raw: *void = sph_alloc(520 as i64);
+        mut pos: i64 = 0 as i64;
+        while (pos < src_buf.len) {
+            mut w: i32 = 0;
+            while (pos < src_buf.len && w < 510) {
+                let ch: i32 = sp_fmt_get_u8(src_buf, pos);
+                pos = pos + (1 as i64);
+                if (ch == 10) { break; }
+                if (ch != 13) {
+                    sp_byte_set(line_raw, w as i64, ch);
+                    w = w + 1;
+                }
+            }
+            sp_byte_set(line_raw, w as i64, 0);
+            if (w > 0) {
+                sp_sio_parse_line(ecs, line_raw, w, id_map, parent_slots, map_cap, out_scene_name);
+            }
+        }
+        sph_free(line_raw);
+
+        i = 0;
+        while (i < map_cap) {
+            let child_id: SpEntityId = sp_sio_read_id(id_map, i);
+            let p_old: i32 = *(((parent_slots as i64) + ((i as i64) * (4 as i64))) as *i32);
+            if (!sp_entity_is_null(child_id) && p_old >= 0 && p_old < map_cap) {
+                let parent_id: SpEntityId = sp_sio_read_id(id_map, p_old);
+                if (!sp_entity_is_null(parent_id)) {
+                    sp_xform_set_parent(ecs, child_id, parent_id);
+                }
+            }
+            i = i + 1;
+        }
+
+        sp_xform_sync_hierarchy(ecs);
+        sph_free(id_map as *void);
+        sph_free(parent_slots as *void);
+        return true;
+    }
+}
+
 fn sp_scene_load_file(&ecs: SpEcsWorld, path: string, &out_scene_name: SpFmtBuf): bool {
     unsafe {
         let f: *void = fopen(path, "rb");
         if ((f as i64) == (0 as i64)) { return false; }
 
+        let map_cap: i32 = sp_max_i32(ecs.max_entities, 1024);
         let line_raw: *void = sph_alloc(520 as i64);
         memset(line_raw, 0, 520 as i64);
         let line_buf: *u8 = line_raw as *u8;
-        let id_map: *SpEntityId = sph_alloc((ecs.max_entities as i64) * (8 as i64)) as *SpEntityId;
-        let parent_slots: *i32 = sph_alloc((ecs.max_entities as i64) * (4 as i64)) as *i32;
+        let id_map: *SpEntityId = sph_alloc((map_cap as i64) * (8 as i64)) as *SpEntityId;
+        let parent_slots: *i32 = sph_alloc((map_cap as i64) * (4 as i64)) as *i32;
 
         mut i: i32 = 0;
-        while (i < ecs.max_entities) {
+        while (i < map_cap) {
             let ip: *SpEntityId = ((id_map as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
             (*ip).index = -1;
             (*ip).generation = 0;
@@ -346,116 +667,18 @@ fn sp_scene_load_file(&ecs: SpEcsWorld, path: string, &out_scene_name: SpFmtBuf)
                 done = true;
             } else {
                 let len: i32 = sp_sio_cstr_len(line_raw);
-                mut ks: i32 = 0; mut ke: i32 = 0;
-                if (len > 0 && sp_sio_field_bounds(line_raw, len, 0, ks, ke)) {
-                    if (sp_sio_field_eq(line_raw, ks, ke, "SCENE")) {
-                        mut ns: i32 = 0; mut ne: i32 = 0;
-                        if (sp_sio_field_bounds(line_raw, len, 1, ns, ne)) {
-                            sp_fmt_reset(out_scene_name);
-                            mut k: i32 = ns;
-                            while (k < ne) {
-                                sp_fmt_push_byte(out_scene_name, sp_byte_get(line_raw, k as i64));
-                                k = k + 1;
-                            }
-                        }
-                    } else if (sp_sio_field_eq(line_raw, ks, ke, "ENT")) {
-                        let old_slot: i32 = sp_sio_field_i32(line_raw, len, 1);
-                        if (old_slot >= 0 && old_slot < ecs.max_entities) {
-                            let new_id: SpEntityId = sp_ecs_create_entity(ecs, "");
-                            if (!sp_entity_is_null(new_id)) {
-                                mut ns: i32 = 0; mut ne: i32 = 0;
-                                if (sp_sio_field_bounds(line_raw, len, 2, ns, ne)) {
-                                    sp_sio_copy_name_slice((*ecs.objects).names, new_id.index, line_raw, ns, ne);
-                                }
-                                sp_obj_set_tag(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 3));
-                                sp_obj_set_layer(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 4));
-                                sp_obj_set_active(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 5) != 0);
-                                sp_obj_set_visible(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 6) != 0);
-                                sp_obj_set_persistent(ecs.objects, new_id, sp_sio_field_i32(line_raw, len, 7) != 0);
-                                let ip: *SpEntityId = ((id_map as i64) + ((old_slot as i64) * (8 as i64))) as *SpEntityId;
-                                (*ip).index = new_id.index;
-                                (*ip).generation = new_id.generation;
-                                *(((parent_slots as i64) + ((old_slot as i64) * (4 as i64))) as *i32) = sp_sio_field_i32(line_raw, len, 8);
-                            }
-                        }
-                    } else if (sp_sio_field_eq(line_raw, ks, ke, "XFORM")) {
-                        let old_slot: i32 = sp_sio_field_i32(line_raw, len, 1);
-                        if (old_slot >= 0 && old_slot < ecs.max_entities) {
-                            let target: SpEntityId = sp_sio_read_id(id_map, old_slot);
-                            if (sp_ecs_is_alive(ecs, target)) {
-                                mut xf: SpTransformComp = sp_transform_comp_default();
-                                xf.local_x = sp_sio_field_f32(line_raw, len, 2);
-                                xf.local_y = sp_sio_field_f32(line_raw, len, 3);
-                                xf.local_rot = sp_sio_field_f32(line_raw, len, 4);
-                                xf.local_sx = sp_sio_field_f32(line_raw, len, 5);
-                                xf.local_sy = sp_sio_field_f32(line_raw, len, 6);
-                                sp_ecs_add_transform(ecs, target, xf);
-                            }
-                        }
-                    } else if (sp_sio_field_eq(line_raw, ks, ke, "SPR")) {
-                        let old_slot: i32 = sp_sio_field_i32(line_raw, len, 1);
-                        if (old_slot >= 0 && old_slot < ecs.max_entities) {
-                            let target: SpEntityId = sp_sio_read_id(id_map, old_slot);
-                            if (sp_ecs_is_alive(ecs, target)) {
-                                let src = sp_recti(
-                                    sp_sio_field_i32(line_raw, len, 3), sp_sio_field_i32(line_raw, len, 4),
-                                    sp_sio_field_i32(line_raw, len, 5), sp_sio_field_i32(line_raw, len, 6)
-                                );
-                                mut spr: SpSpriteComp = sp_sprite_comp_default(sp_sio_field_i32(line_raw, len, 2), src);
-                                spr.color = sp_sio_field_i32(line_raw, len, 7);
-                                spr.flip_x = sp_sio_field_i32(line_raw, len, 8) != 0;
-                                spr.flip_y = sp_sio_field_i32(line_raw, len, 9) != 0;
-                                spr.layer = sp_sio_field_i32(line_raw, len, 10);
-                                spr.sort_order = sp_sio_field_i32(line_raw, len, 11);
-                                sp_ecs_add_sprite(ecs, target, spr);
-                            }
-                        }
-                    } else if (sp_sio_field_eq(line_raw, ks, ke, "RB")) {
-                        let old_slot: i32 = sp_sio_field_i32(line_raw, len, 1);
-                        if (old_slot >= 0 && old_slot < ecs.max_entities) {
-                            let target: SpEntityId = sp_sio_read_id(id_map, old_slot);
-                            if (sp_ecs_is_alive(ecs, target)) {
-                                mut rb: SpRigidBodyComp = sp_rigidbody_comp_default(
-                                    sp_sio_field_i32(line_raw, len, 2),
-                                    sp_sio_field_f32(line_raw, len, 5)
-                                );
-                                rb.vel_x = sp_sio_field_f32(line_raw, len, 3);
-                                rb.vel_y = sp_sio_field_f32(line_raw, len, 4);
-                                rb.gravity_scale = sp_sio_field_f32(line_raw, len, 6);
-                                rb.drag = sp_sio_field_f32(line_raw, len, 7);
-                                rb.restitution = sp_sio_field_f32(line_raw, len, 8);
-                                rb.friction = sp_sio_field_f32(line_raw, len, 9);
-                                sp_ecs_add_rigidbody(ecs, target, rb);
-                            }
-                        }
-                    } else if (sp_sio_field_eq(line_raw, ks, ke, "COL")) {
-                        let old_slot: i32 = sp_sio_field_i32(line_raw, len, 1);
-                        if (old_slot >= 0 && old_slot < ecs.max_entities) {
-                            let target: SpEntityId = sp_sio_read_id(id_map, old_slot);
-                            if (sp_ecs_is_alive(ecs, target)) {
-                                mut col = sp_collider_comp_aabb(
-                                    sp_sio_field_f32(line_raw, len, 3), sp_sio_field_f32(line_raw, len, 4),
-                                    sp_sio_field_f32(line_raw, len, 5), sp_sio_field_f32(line_raw, len, 6),
-                                    sp_sio_field_i32(line_raw, len, 10) != 0
-                                );
-                                col.shape_kind = sp_sio_field_i32(line_raw, len, 2);
-                                col.radius = sp_sio_field_f32(line_raw, len, 7);
-                                col.layer_mask = sp_sio_field_i32(line_raw, len, 8);
-                                col.collide_mask = sp_sio_field_i32(line_raw, len, 9);
-                                sp_ecs_add_collider(ecs, target, col);
-                            }
-                        }
-                    }
+                if (len > 0) {
+                    sp_sio_parse_line(ecs, line_raw, len, id_map, parent_slots, map_cap, out_scene_name);
                 }
             }
         }
         fclose(f);
 
         i = 0;
-        while (i < ecs.max_entities) {
+        while (i < map_cap) {
             let child_id: SpEntityId = sp_sio_read_id(id_map, i);
             let p_old: i32 = *(((parent_slots as i64) + ((i as i64) * (4 as i64))) as *i32);
-            if (!sp_entity_is_null(child_id) && p_old >= 0 && p_old < ecs.max_entities) {
+            if (!sp_entity_is_null(child_id) && p_old >= 0 && p_old < map_cap) {
                 let parent_id: SpEntityId = sp_sio_read_id(id_map, p_old);
                 if (!sp_entity_is_null(parent_id)) {
                     sp_xform_set_parent(ecs, child_id, parent_id);

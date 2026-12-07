@@ -83,3 +83,64 @@ fn sp_studio_anim_scrub(ae: *SpStudioAnimEditor, ctrl: *SpAnimController, dt: f3
     }
 }
 
+fn sp_studio_tile_rect_fill(ed: *SpStudioTileEditor, tm: *SpTilemap, cmds: *SpStudioCmdStack, c0: i32, r0: i32, c1: i32, r1: i32): i32 {
+    unsafe {
+        if ((ed as i64) == (0 as i64) || (tm as i64) == (0 as i64)) { return 0; }
+        mut x0: i32 = c0; mut x1: i32 = c1;
+        if (x0 > x1) { let t: i32 = x0; x0 = x1; x1 = t; }
+        mut y0: i32 = r0; mut y1: i32 = r1;
+        if (y0 > y1) { let t: i32 = y0; y0 = y1; y1 = t; }
+        mut painted: i32 = 0;
+        mut r: i32 = y0;
+        while (r <= y1) {
+            mut c: i32 = x0;
+            while (c <= x1) {
+                if (sp_studio_tile_paint(ed, tm, cmds, c, r)) { painted = painted + 1; }
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        return painted;
+    }
+}
+
+fn sp_studio_tile_flood_fill(ed: *SpStudioTileEditor, tm: *SpTilemap, start_c: i32, start_r: i32): i32 {
+    unsafe {
+        if ((ed as i64) == (0 as i64) || (tm as i64) == (0 as i64)) { return 0; }
+        if (start_c < 0 || start_c >= (*tm).cols || start_r < 0 || start_r >= (*tm).rows) { return 0; }
+        let layer: i32 = (*ed).active_layer;
+        let old_id: i32 = sp_tilemap_get(tm, layer, start_c, start_r);
+        let new_id: i32 = (*ed).brush_tile;
+        if (old_id == new_id) { return 0; }
+
+        let cap: i32 = 512;
+        let qc: *i32 = sph_alloc((cap as i64) * (4 as i64)) as *i32;
+        let qr: *i32 = sph_alloc((cap as i64) * (4 as i64)) as *i32;
+        mut head: i32 = 0;
+        mut tail: i32 = 1;
+        *qc = start_c; *qr = start_r;
+        mut filled: i32 = 0;
+
+        while (head < tail) {
+            let c: i32 = *(((qc as i64) + ((head as i64) * (4 as i64))) as *i32);
+            let r: i32 = *(((qr as i64) + ((head as i64) * (4 as i64))) as *i32);
+            head = head + 1;
+            if (c >= 0 && c < (*tm).cols && r >= 0 && r < (*tm).rows) {
+                if (sp_tilemap_get(tm, layer, c, r) == old_id) {
+                    sp_tilemap_set(tm, layer, c, r, new_id);
+                    filled = filled + 1;
+                    if (tail + 4 < cap) {
+                        *(((qc as i64) + ((tail as i64) * (4 as i64))) as *i32) = c + 1; *(((qr as i64) + ((tail as i64) * (4 as i64))) as *i32) = r; tail = tail + 1;
+                        *(((qc as i64) + ((tail as i64) * (4 as i64))) as *i32) = c - 1; *(((qr as i64) + ((tail as i64) * (4 as i64))) as *i32) = r; tail = tail + 1;
+                        *(((qc as i64) + ((tail as i64) * (4 as i64))) as *i32) = c; *(((qr as i64) + ((tail as i64) * (4 as i64))) as *i32) = r + 1; tail = tail + 1;
+                        *(((qc as i64) + ((tail as i64) * (4 as i64))) as *i32) = c; *(((qr as i64) + ((tail as i64) * (4 as i64))) as *i32) = r - 1; tail = tail + 1;
+                    }
+                }
+            }
+        }
+        sph_free(qc as *void);
+        sph_free(qr as *void);
+        return filled;
+    }
+}
+

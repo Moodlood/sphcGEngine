@@ -1,8 +1,9 @@
 <?php
 
 // ============================================================================
-// SantientPHP 2D Game Framework - Centralized Engine Lifecycle & Main Loop
-// Owns subsystem init, config validation, fixed-timestep loop, and shutdown.
+// SantientPHP 2D Game Framework v2.0.0 - Centralized Engine Lifecycle & Loop
+// Owns subsystem init, config validation, fixed-timestep loop with sub-tick
+// interpolation alpha, frame arena reset, worker pool, audio mixer, and shutdown.
 // ============================================================================
 
 import "runtime_ffi.sph";
@@ -10,14 +11,22 @@ import "error.sph";
 import "fmt.sph";
 import "log.sph";
 import "config.sph";
+import "mem.sph";
+import "jobs.sph";
+import "profiler.sph";
 import "../math/simd.sph";
+import "../platform/hal.sph";
 import "../platform/time.sph";
 import "../platform/window.sph";
 import "../platform/input_raw.sph";
 import "../gfx/canvas.sph";
 import "../gfx/gl_context.sph";
 import "../gfx/texture_manager.sph";
-import "../audio/audio_legacy.sph";
+import "../gfx/shader.sph";
+import "../gfx/renderer.sph";
+import "../assets/asset_manager.sph";
+import "../audio/mixer.sph";
+import "../input/input_system.sph";
 
 struct SpFrameStats {
     fps: i32,
@@ -37,11 +46,20 @@ struct SpEngineContext {
     window: SpWindow,
     canvas: SpCanvas,
     gl: SpGLContext,
+    renderer: SpRenderAuto,
     tex_mgr: SpTextureManager,
-    active_renderer: i32,
+    shader_mgr: SpShaderManager,
+    assets: SpAssetManager,
+    mixer: *SpAudioMixer,
+    input_sys: *SpInputSystem,
+    frame_arena: *SpFrameArena,
+    jobs: *SpJobSystem,
+    profiler: *SpProfiler,
+    active_renderer: SpRendererMode,
     clock: SpClock,
     input: SpRawInput,
     stats: SpFrameStats,
+    interp_alpha: f32,
     hud_buf: SpFmtBuf,
     audio_active: bool,
     is_running: bool,
@@ -53,7 +71,7 @@ interface SpGameApp {
     fn on_init(ctx: *SpEngineContext): Result<bool, SpError>;
     fn on_fixed_update(ctx: *SpEngineContext, fixed_dt: f32): void;
     fn on_update(ctx: *SpEngineContext, dt: f32): void;
-    fn on_render(ctx: *SpEngineContext): void;
+    fn on_render(ctx: *SpEngineContext, alpha: f32): void;
     fn on_shutdown(ctx: *SpEngineContext): void;
 }
 
@@ -76,6 +94,28 @@ fn sp_engine_context_null(): SpEngineContext {
             capacity: 0, count: 0, total_bytes: 0 as i64, next_id: 1,
             entries: 0 as *SpTextureEntry,
         };
+        let empty_sm = SpShaderManager {
+            ext: sp_gl_ext_null(), capacity: 0, count: 0, next_id: 1,
+            entries: 0 as *SpShaderEntry,
+            last_log: SpFmtBuf { ptr: 0 as *u8, len: 0 as i64, cap: 0 as i64 },
+        };
+        mut empty_runner = new SpAsyncTexTask();
+        empty_runner.mgr = 0 as *SpAssetManager;
+        let empty_am = SpAssetManager {
+            capacity: 0, count: 0, total_bytes: 0 as i64, budget_bytes: 0 as i64,
+            slots: 0 as *SpAssetSlot, dep_cap: 0, deps: 0 as *SpAssetDepEdge,
+            deferred_cap: 0, deferred_count: 0, deferred: 0 as *SpAssetDeferredFree,
+            hot_reload_enabled: false, poll_interval_frames: 30, frame_counter: 0,
+            placeholder_img: SpDecodedImage { valid: false, width: 0, height: 0, pixels: 0 as *i32, byte_size: 0 as i64 },
+            mounted_pak: sp_pak_empty(),
+            has_pak: false,
+            async_mutex: SpHalMutex { handle: 0 as *void },
+            async_runner: empty_runner,
+        };
+        mut null_rend = new SpRenderAuto();
+        null_rend.active_kind = sp_backend_kind_none();
+        null_rend.sw_state = 0 as *SpCanvasBackendState;
+        null_rend.gl_state = 0 as *SpGLBackendState;
         return SpEngineContext {
             config: sp_config_default(),
             logger: logger,
@@ -83,11 +123,20 @@ fn sp_engine_context_null(): SpEngineContext {
             window: sp_window_create_null(),
             canvas: sp_canvas_create_null(),
             gl: sp_gl_create_null(),
+            renderer: null_rend,
             tex_mgr: empty_tm,
-            active_renderer: sp_renderer_software_canvas(),
+            shader_mgr: empty_sm,
+            assets: empty_am,
+            mixer: 0 as *SpAudioMixer,
+            input_sys: 0 as *SpInputSystem,
+            frame_arena: 0 as *SpFrameArena,
+            jobs: 0 as *SpJobSystem,
+            profiler: 0 as *SpProfiler,
+            active_renderer: SpRendererMode::SoftwareCanvas,
             clock: sp_clock_create(),
             input: sp_raw_input_create(),
             stats: stats,
+            interp_alpha: 0.0 as f32,
             hud_buf: SpFmtBuf { ptr: 0 as *u8, len: 0 as i64, cap: 0 as i64 },
             audio_active: false,
             is_running: false,
@@ -102,6 +151,9 @@ fn sp_engine_init(cfg: SpEngineConfig, &out_ctx: SpEngineContext, &out_err: SpEr
         return false;
     }
     out_ctx = sp_engine_init_unchecked(cfg);
+    unsafe {
+        out_ctx.renderer.rebind_targets(&out_ctx.canvas, &out_ctx.gl, &out_ctx.tex_mgr);
+    }
     return true;
 }
 
@@ -111,7 +163,7 @@ fn sp_engine_init_unchecked(cfg: SpEngineConfig): SpEngineContext {
     }
 
     mut logger: SpLogger = sp_log_create(cfg.log_level, cfg.console_log, cfg.file_log, cfg.log_file_path);
-    sp_log_info(logger, "Engine", "Initializing SantientPHP 2D Game Framework v0.3.0...");
+    sp_log_info(logger, "Engine", "Initializing SantientPHP 2D Game Framework v2.0.0...");
 
     let simd: SpSimdCaps = sp_simd_detect();
     if (simd.has_avx) {
@@ -125,70 +177,113 @@ fn sp_engine_init_unchecked(cfg: SpEngineConfig): SpEngineContext {
     mut win: SpWindow = sp_window_create_null();
     mut canvas: SpCanvas = sp_canvas_create_null();
     mut gl: SpGLContext = sp_gl_create_null();
-    mut active_rend: i32 = sp_renderer_software_canvas();
+    mut active_rend: SpRendererMode = SpRendererMode::SoftwareCanvas;
+    let is_headless: bool = cfg.headless || (cfg.renderer == SpRendererMode::Headless);
 
-    if (!cfg.headless) {
+    if (!is_headless) {
+        sp_hal_timer_begin_high_res();
         win = sp_window_create(cfg.app_title, cfg.window_width, cfg.window_height, cfg.fullscreen);
         if (!sp_window_is_valid(win)) {
             sp_log_error(logger, "Platform", "Failed to create native Win32 window.");
         } else {
-            sp_log_info(logger, "Platform", "Native Win32 window created.");
+            sp_log_info(logger, "Platform", "Native window created via HAL.");
         }
 
-        if (cfg.renderer == sp_renderer_opengl()) {
+        if (cfg.renderer == SpRendererMode::OpenGL || cfg.renderer == SpRendererMode::Auto) {
             gl = sp_gl_create(win.hwnd, cfg.render_width, cfg.render_height);
             if (gl.is_active) {
-                active_rend = sp_renderer_opengl();
+                active_rend = SpRendererMode::OpenGL;
                 sp_log_info(logger, "Renderer", "Hardware OpenGL 2D surface initialized.");
             } else {
                 sp_log_warn(logger, "Renderer", "OpenGL unavailable; falling back to SoftwareCanvas.");
                 canvas = sp_canvas_create(win.hwnd, cfg.render_width, cfg.render_height);
             }
         } else {
-            // Auto & SoftwareCanvas: keep canvas primary without SetPixelFormat conflict on HWND
             canvas = sp_canvas_create(win.hwnd, cfg.render_width, cfg.render_height);
             sp_log_info(logger, "Renderer", "SoftwareCanvas SIMD framebuffer active.");
         }
     } else {
+        active_rend = SpRendererMode::Headless;
         sp_log_info(logger, "Engine", "Headless mode active (window/audio skipped).");
     }
 
-    mut audio_ok: bool = false;
-    if (!cfg.headless && cfg.audio_enabled) {
-        sp_audio_compat_init(cfg.master_volume);
-        audio_ok = true;
-        sp_log_info(logger, "Audio", "WinMM 44.1 kHz audio subsystem initialized.");
+    mut workers: i32 = cfg.worker_threads;
+    if (workers == 0) {
+        let cores: i32 = sp_hal_cpu_logical_cores();
+        workers = cores - 1;
+        if (workers < 1) { workers = 1; }
+        if (workers > 4) { workers = 4; }
+    } else if (workers < 0) {
+        workers = 0;
     }
 
-    let stats = SpFrameStats {
-        fps: cfg.target_fps,
-        frame_time_ms: (16.6 as f32),
-        update_time_ms: 0.0 as f32,
-        render_time_ms: 0.0 as f32,
-        frame_count: 0 as i64,
-        fps_accum: 0,
-        fps_timer: 0.0 as f32,
-        fixed_accum: 0.0 as f32,
-    };
+    unsafe {
+        let ctx_box: *SpEngineContext = sph_alloc(sizeof(SpEngineContext) as i64) as *SpEngineContext;
+        memset(ctx_box as *void, 0, sizeof(SpEngineContext) as i64);
+        (*ctx_box).config = cfg;
+        (*ctx_box).logger = logger;
+        (*ctx_box).simd = simd;
+        (*ctx_box).window = win;
+        (*ctx_box).canvas = canvas;
+        (*ctx_box).gl = gl;
+        (*ctx_box).tex_mgr = sp_tex_mgr_create(128);
+        (*ctx_box).shader_mgr = sp_shader_mgr_create(32, gl.is_active);
+        (*ctx_box).assets = sp_asset_mgr_create(256, (128 * 1024 * 1024) as i64);
+        if (sph_string_len(cfg.asset_pak_path) > (0 as i64)) {
+            if (sp_asset_mgr_mount_pak(&((*ctx_box).assets), cfg.asset_pak_path)) {
+                sp_log_info(logger, "Assets", "Mounted asset PAK archive.");
+            }
+        }
 
-    return SpEngineContext {
-        config: cfg,
-        logger: logger,
-        simd: simd,
-        window: win,
-        canvas: canvas,
-        gl: gl,
-        tex_mgr: sp_tex_mgr_create(64),
-        active_renderer: active_rend,
-        clock: sp_clock_create(),
-        input: sp_raw_input_create(),
-        stats: stats,
-        hud_buf: sp_fmt_create(512 as i64),
-        audio_active: audio_ok,
-        is_running: true,
-        is_initialized: true,
-        exit_code: 0,
-    };
+        mut r_inst = new SpRenderAuto();
+        r_inst.init(active_rend == SpRendererMode::OpenGL, &((*ctx_box).canvas), &((*ctx_box).gl), &((*ctx_box).tex_mgr), cfg.render_width, cfg.render_height);
+        (*ctx_box).renderer = r_inst;
+
+        let mix_ptr: *SpAudioMixer = sph_alloc(sizeof(SpAudioMixer) as i64) as *SpAudioMixer;
+        let mix_val: SpAudioMixer = sp_audio_mixer_create(cfg.audio_sample_rate, cfg.audio_voices);
+        memcpy(mix_ptr as *void, (&mix_val) as *void, sizeof(SpAudioMixer) as i64);
+        mut audio_ok: bool = false;
+        if (!is_headless && cfg.audio_enabled) {
+            audio_ok = sp_audio_mixer_open_winmm(mix_ptr);
+            sp_audio_set_bus_volume(mix_ptr, sp_audio_bus_master(), cfg.master_volume);
+            if (audio_ok) {
+                sp_log_info(logger, "Audio", "SpAudioMixer PCM subsystem initialized.");
+            }
+        }
+        (*ctx_box).mixer = mix_ptr;
+
+        let inp_ptr: *SpInputSystem = sph_alloc(sizeof(SpInputSystem) as i64) as *SpInputSystem;
+        let inp_val: SpInputSystem = sp_input_sys_create(64, 128);
+        memcpy(inp_ptr as *void, (&inp_val) as *void, sizeof(SpInputSystem) as i64);
+        (*ctx_box).input_sys = inp_ptr;
+
+        (*ctx_box).frame_arena = sp_arena_create((256 * 1024) as i64);
+        (*ctx_box).jobs = sp_jobs_create_pool(256, workers);
+        (*ctx_box).profiler = sp_prof_create();
+        (*ctx_box).active_renderer = active_rend;
+        (*ctx_box).clock = sp_clock_create();
+        (*ctx_box).input = sp_raw_input_create();
+        (*ctx_box).stats = SpFrameStats {
+            fps: cfg.target_fps,
+            frame_time_ms: (16.6 as f32),
+            update_time_ms: 0.0 as f32,
+            render_time_ms: 0.0 as f32,
+            frame_count: 0 as i64,
+            fps_accum: 0,
+            fps_timer: 0.0 as f32,
+            fixed_accum: 0.0 as f32,
+        };
+        (*ctx_box).interp_alpha = 0.0 as f32;
+        (*ctx_box).hud_buf = sp_fmt_create(512 as i64);
+        (*ctx_box).audio_active = audio_ok;
+        (*ctx_box).is_running = true;
+        (*ctx_box).is_initialized = true;
+        (*ctx_box).exit_code = 0;
+
+        let out: SpEngineContext = *ctx_box;
+        sph_free(ctx_box as *void);
+        return out;
+    }
 }
 
 fn sp_engine_request_quit(&ctx: SpEngineContext, exit_code: i32): void {
@@ -198,12 +293,32 @@ fn sp_engine_request_quit(&ctx: SpEngineContext, exit_code: i32): void {
 
 fn sp_engine_step(&ctx: SpEngineContext, app: SpGameApp, override_dt: f32): bool {
     if (!ctx.is_running) { return false; }
+    let is_headless: bool = ctx.config.headless || (ctx.config.renderer == SpRendererMode::Headless);
 
-    if (!ctx.config.headless) {
+    unsafe {
+        ctx.renderer.rebind_targets(&ctx.canvas, &ctx.gl, &ctx.tex_mgr);
+        if ((ctx.frame_arena as i64) != (0 as i64)) {
+            sp_arena_reset(ctx.frame_arena);
+        }
+        if ((ctx.profiler as i64) != (0 as i64)) {
+            sp_prof_begin_frame(ctx.profiler);
+        }
+    }
+
+    if (!is_headless) {
         let alive: bool = sp_window_pump(ctx.window);
         if (!alive) {
             ctx.is_running = false;
             return false;
+        }
+        if (ctx.window.was_resized) {
+            if (ctx.gl.is_active) {
+                sp_gl_resize(ctx.gl, ctx.window.width, ctx.window.height);
+            }
+            mut vr = SpRecti { x: 0, y: 0, w: ctx.window.width, h: ctx.window.height };
+            unsafe {
+                ctx.renderer.set_viewport(&vr);
+            }
         }
     }
 
@@ -222,7 +337,7 @@ fn sp_engine_step(&ctx: SpEngineContext, app: SpGameApp, override_dt: f32): bool
         ctx.stats.fps_timer = ctx.stats.fps_timer - (1.0 as f32);
     }
 
-    if (!ctx.config.headless) {
+    if (!is_headless) {
         sp_raw_input_poll(ctx.input, ctx.window, ctx.canvas.handle);
     }
 
@@ -234,40 +349,88 @@ fn sp_engine_step(&ctx: SpEngineContext, app: SpGameApp, override_dt: f32): bool
         ctx.stats.fixed_accum = ctx.stats.fixed_accum - ctx.config.fixed_dt;
         steps = steps + 1;
     }
+    ctx.interp_alpha = ctx.stats.fixed_accum / ctx.config.fixed_dt;
+    if (ctx.interp_alpha < (0.0 as f32)) { ctx.interp_alpha = 0.0 as f32; }
+    if (ctx.interp_alpha > (1.0 as f32)) { ctx.interp_alpha = 1.0 as f32; }
 
     app.on_update(&ctx, dt);
     let t_upd1: i64 = sp_clock_now_ticks();
     ctx.stats.update_time_ms = sp_clock_ticks_to_ms(ctx.clock, t_upd1 - t_upd0);
 
-    if (!ctx.config.headless && ctx.is_running) {
+    if (ctx.audio_active) {
+        unsafe {
+            if ((ctx.mixer as i64) != (0 as i64)) {
+                sp_audio_mixer_poll_winmm(ctx.mixer);
+            }
+        }
+    }
+
+    if (!is_headless && ctx.is_running) {
         let t_ren0: i64 = sp_clock_now_ticks();
-        app.on_render(&ctx);
-        if (ctx.canvas.is_valid) {
-            sp_canvas_present(ctx.canvas);
-        } else if (ctx.gl.is_active) {
-            sp_gl_end_frame(ctx.gl);
+        app.on_render(&ctx, ctx.interp_alpha);
+        if (!ctx.renderer.consume_frame_presented()) {
+            if (ctx.canvas.is_valid) {
+                sp_canvas_present(ctx.canvas);
+            } else if (ctx.gl.is_active) {
+                sp_gl_end_frame(ctx.gl);
+            }
         }
         let t_ren1: i64 = sp_clock_now_ticks();
         ctx.stats.render_time_ms = sp_clock_ticks_to_ms(ctx.clock, t_ren1 - t_ren0);
     }
 
+    unsafe {
+        if ((ctx.profiler as i64) != (0 as i64)) {
+            sp_prof_end_frame(ctx.profiler);
+        }
+    }
     return ctx.is_running;
 }
 
 fn sp_engine_shutdown(&ctx: SpEngineContext): void {
     if (!ctx.is_initialized) { return; }
     sp_log_info(ctx.logger, "Engine", "Shutting down framework subsystems...");
+    let is_headless: bool = ctx.config.headless || (ctx.config.renderer == SpRendererMode::Headless);
 
-    if (ctx.audio_active) {
-        sp_audio_compat_shutdown();
-        ctx.audio_active = false;
+    unsafe {
+        if ((ctx.jobs as i64) != (0 as i64)) {
+            sp_jobs_destroy(ctx.jobs);
+            ctx.jobs = 0 as *SpJobSystem;
+        }
+        if ((ctx.mixer as i64) != (0 as i64)) {
+            sp_audio_mixer_destroy(*ctx.mixer);
+            sph_free(ctx.mixer as *void);
+            ctx.mixer = 0 as *SpAudioMixer;
+            ctx.audio_active = false;
+        }
+        if ((ctx.input_sys as i64) != (0 as i64)) {
+            sp_input_sys_destroy(*ctx.input_sys);
+            sph_free(ctx.input_sys as *void);
+            ctx.input_sys = 0 as *SpInputSystem;
+        }
+        ctx.renderer.destroy();
+        if ((ctx.frame_arena as i64) != (0 as i64)) {
+            sp_arena_destroy(ctx.frame_arena);
+            ctx.frame_arena = 0 as *SpFrameArena;
+        }
+        if ((ctx.profiler as i64) != (0 as i64)) {
+            sp_prof_destroy(ctx.profiler);
+            ctx.profiler = 0 as *SpProfiler;
+        }
     }
+
+    sp_asset_mgr_destroy(ctx.assets);
+    sp_shader_mgr_destroy(ctx.shader_mgr);
     if (ctx.canvas.is_valid) {
         sp_canvas_destroy(ctx.canvas);
     }
+    if (ctx.gl.is_active) {
+        sp_gl_destroy(ctx.gl);
+    }
     sp_tex_mgr_destroy(ctx.tex_mgr);
-    if (!ctx.config.headless && sp_window_is_valid(ctx.window)) {
+    if (!is_headless && sp_window_is_valid(ctx.window)) {
         sp_window_close(ctx.window);
+        sp_hal_timer_end_high_res();
     }
     sp_fmt_destroy(ctx.hud_buf);
 
@@ -277,9 +440,8 @@ fn sp_engine_shutdown(&ctx: SpEngineContext): void {
 }
 
 fn sp_engine_run(cfg: SpEngineConfig, app: SpGameApp): i32 {
-    mut err: SpError = sp_error_make(sp_err_ok(), "Config", "");
+    mut err: SpError = sp_error_make(SpErrCode::Ok, "Config", "");
     if (!sp_config_check(cfg, err)) {
-        // Log validation failure cleanly before exiting
         mut err_log: SpLogger = sp_log_create(sp_log_level_error(), true, cfg.file_log, cfg.log_file_path);
         sp_log_sp_error(err_log, err);
         sp_log_destroy(err_log);
@@ -287,6 +449,9 @@ fn sp_engine_run(cfg: SpEngineConfig, app: SpGameApp): i32 {
     }
 
     mut ctx: SpEngineContext = sp_engine_init_unchecked(cfg);
+    unsafe {
+        ctx.renderer.rebind_targets(&ctx.canvas, &ctx.gl, &ctx.tex_mgr);
+    }
     let init_res = app.on_init(&ctx);
     let init_failed: bool = init_res.is_err();
     if (init_failed) {
@@ -298,9 +463,15 @@ fn sp_engine_run(cfg: SpEngineConfig, app: SpGameApp): i32 {
 
     sp_log_info(ctx.logger, "Engine", "Entering main loop.");
     while (ctx.is_running) {
+        let t0: i64 = sp_hal_ticks_now();
         sp_engine_step(ctx, app, 0.0 as f32);
         if (!ctx.config.headless && ctx.is_running && ctx.config.target_fps > 0) {
-            sp_sleep_ms(1);
+            let target_us: i64 = (1000000 as i64) / (ctx.config.target_fps as i64);
+            let elapsed_us: i64 = ((sp_hal_ticks_now() - t0) * (1000000 as i64)) / sp_hal_ticks_freq();
+            let rem_us: i64 = target_us - elapsed_us;
+            if (rem_us > (500 as i64)) {
+                sp_sleep_precise_us(rem_us);
+            }
         }
     }
 

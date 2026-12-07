@@ -175,3 +175,91 @@ fn sp_studio_load_scene(ecs: *SpEcsWorld, path: string, &out_name: SpFmtBuf): bo
         return sp_scene_load_file(*ecs, path, out_name);
     }
 }
+
+fn sp_studio_screen_to_world(ed: *SpStudioEditor, sx: f32, sy: f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32): SpVec2 {
+    unsafe {
+        if ((ed as i64) == (0 as i64)) { return SpVec2 { x: sx, y: sy }; }
+        let cx: f32 = vp_x + (vp_w * (0.5 as f32));
+        let cy: f32 = vp_y + (vp_h * (0.5 as f32));
+        let z: f32 = sp_max_f32(0.1 as f32, (*ed).cam_zoom);
+        return SpVec2 {
+            x: (*ed).cam_x + ((sx - cx) / z),
+            y: (*ed).cam_y + ((sy - cy) / z),
+        };
+    }
+}
+
+fn sp_studio_world_to_screen(ed: *SpStudioEditor, wx: f32, wy: f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32): SpVec2 {
+    unsafe {
+        if ((ed as i64) == (0 as i64)) { return SpVec2 { x: wx, y: wy }; }
+        let cx: f32 = vp_x + (vp_w * (0.5 as f32));
+        let cy: f32 = vp_y + (vp_h * (0.5 as f32));
+        let z: f32 = sp_max_f32(0.1 as f32, (*ed).cam_zoom);
+        return SpVec2 {
+            x: cx + ((wx - (*ed).cam_x) * z),
+            y: cy + ((wy - (*ed).cam_y) * z),
+        };
+    }
+}
+
+fn sp_studio_zoom_at_cursor(ed: *SpStudioEditor, sx: f32, sy: f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, delta: f32): void {
+    unsafe {
+        if ((ed as i64) == (0 as i64)) { return; }
+        let before: SpVec2 = sp_studio_screen_to_world(ed, sx, sy, vp_x, vp_y, vp_w, vp_h);
+        sp_studio_zoom(ed, delta);
+        let after: SpVec2 = sp_studio_screen_to_world(ed, sx, sy, vp_x, vp_y, vp_w, vp_h);
+        (*ed).cam_x = (*ed).cam_x + (before.x - after.x);
+        (*ed).cam_y = (*ed).cam_y + (before.y - after.y);
+    }
+}
+
+fn sp_studio_pick_entity(ed: *SpStudioEditor, ecs: *SpEcsWorld, wx: f32, wy: f32, radius: f32): SpEntityId {
+    unsafe {
+        if ((ecs as i64) == (0 as i64)) { return sp_entity_null(); }
+        let tbl: *SpObjectTable = (*ecs).objects;
+        if ((tbl as i64) == (0 as i64)) { return sp_entity_null(); }
+        mut best: SpEntityId = sp_entity_null();
+        mut best_d2: f32 = radius * radius;
+        mut i: i32 = 0;
+        while (i < (*tbl).high_water) {
+            let id: SpEntityId = sp_obj_slot_id(tbl, i);
+            if (id.index >= 0) {
+                let xf: *SpTransformComp = sp_ecs_get_transform(*ecs, id);
+                if ((xf as i64) != (0 as i64)) {
+                    let dx: f32 = wx - (*xf).world_x;
+                    let dy: f32 = wy - (*xf).world_y;
+                    let d2: f32 = (dx * dx) + (dy * dy);
+                    if (d2 <= best_d2) {
+                        best_d2 = d2;
+                        best = id;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        if ((ed as i64) != (0 as i64) && best.index >= 0) {
+            sp_studio_select_entity(ed, best);
+        }
+        return best;
+    }
+}
+
+fn sp_studio_draw_gizmo(ed: *SpStudioEditor, ecs: *SpEcsWorld, backend: SpRenderBackend, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32): void {
+    unsafe {
+        if ((ed as i64) == (0 as i64) || (ecs as i64) == (0 as i64)) { return; }
+        let id = SpEntityId { index: (*ed).sel_idx, generation: (*ed).sel_gen };
+        let xf: *SpTransformComp = sp_ecs_get_transform(*ecs, id);
+        if ((xf as i64) == (0 as i64)) { return; }
+        let sp: SpVec2 = sp_studio_world_to_screen(ed, (*xf).world_x, (*xf).world_y, vp_x, vp_y, vp_w, vp_h);
+        mut sel_box = sp_quad_cmd(sp.x - (18.0 as f32), sp.y - (18.0 as f32), 36.0 as f32, 36.0 as f32, -256, false);
+        sel_box.screen_space = true;
+        backend.draw_quad(&sel_box);
+        // X axis handle (red) + Y axis handle (green)
+        mut hx = sp_quad_cmd(sp.x, sp.y - (2.0 as f32), 36.0 as f32, 4.0 as f32, -65536, true);
+        hx.screen_space = true;
+        backend.draw_quad(&hx);
+        mut hy = sp_quad_cmd(sp.x - (2.0 as f32), sp.y, 4.0 as f32, 36.0 as f32, -16711936, true);
+        hy.screen_space = true;
+        backend.draw_quad(&hy);
+    }
+}

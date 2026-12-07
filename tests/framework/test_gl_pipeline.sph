@@ -1,0 +1,132 @@
+<?php
+
+// ============================================================================
+// Framework Automated Test: Programmable GL Pipeline & Mixed-Case Fonts (v2.0.0)
+// Validates:
+//   - Mixed-case ASCII (32..126) 5x9 font glyph bitmasks (a-z distinct from A-Z)
+//   - Offscreen SpRenderTarget creation, rendering, and texture composition
+//   - Nested push_clip_rect / pop_clip_rect scissor clipping on backend
+//   - Multi-texture 8-slot batching & batched lines/circles in SpGLBackendState
+//   - SpPostFxConfig unified canvas/GL pipeline & zero heap leaks
+// ============================================================================
+
+import "../../framework/core/runtime_ffi.sph";
+import "../../framework/core/error.sph";
+import "../../framework/gfx/font_builtin.sph";
+import "../../framework/gfx/canvas.sph";
+import "../../framework/gfx/texture_manager.sph";
+import "../../framework/gfx/gl_context.sph";
+import "../../framework/gfx/shader.sph";
+import "../../framework/gfx/render_target.sph";
+import "../../framework/gfx/renderer.sph";
+import "../../framework/gfx/post_fx.sph";
+
+fn main(): i32 {
+    sph_mem_reset_stats();
+    mut fails: i32 = 0;
+
+    // 1. Mixed-case font verification ('a' vs 'A', 'g' descender row 8)
+    if (sp_font_builtin_row(97, 0) != 0 || sp_font_builtin_row(65, 0) == 0) {
+        println("FAIL: lowercase 'a' should not match uppercase 'A'");
+        fails = fails + 1;
+    }
+    if (sp_font_builtin_row(103, 8) == 0) {
+        println("FAIL: lowercase 'g' missing row 8 descender");
+        fails = fails + 1;
+    }
+
+    // 2. SpRenderTarget offscreen render-to-texture + clip stack + PostFX
+    mut tm: SpTextureManager = sp_tex_mgr_create(32);
+    mut cv: SpCanvas = sp_canvas_create_offscreen(128, 128);
+    mut gl_null: SpGLContext = sp_gl_create_null();
+    mut rend = new SpRenderAuto();
+    rend.init(false, &cv, &gl_null, &tm, 128, 128);
+
+    mut rt: SpRenderTarget = sp_rt_create_offscreen(&tm, 64, 64);
+    if (!rt.valid || rt.texture_id <= 0) {
+        println("FAIL: offscreen SpRenderTarget creation failed");
+        fails = fails + 1;
+    }
+
+    // Render into RT with scissor clip [8,8,24,24]
+    rend.set_render_target(&rt);
+    sp_canvas_clear(rt.offscreen_canvas, sp_col_black());
+    mut clip = SpRecti { x: 8, y: 8, w: 24, h: 24 };
+    rend.push_clip_rect(&clip);
+    mut q = sp_quad_cmd(0.0 as f32, 0.0 as f32, 64.0 as f32, 64.0 as f32, sp_col_red(), true);
+    q.screen_space = true;
+    rend.draw_quad(&q);
+    rend.pop_clip_rect();
+    rend.set_render_target(sp_rt_null_ptr());
+
+    let px_in: i32 = sp_canvas_get_pixel(rt.offscreen_canvas, 16, 16);
+    let px_out: i32 = sp_canvas_get_pixel(rt.offscreen_canvas, 2, 2);
+    if (px_in != sp_col_red() || px_out != sp_col_black()) {
+        println("FAIL: clip rect did not clip offscreen RT quad");
+        fails = fails + 1;
+    }
+
+    // Composite RT onto main canvas & apply SpPostFxConfig
+    rend.begin_frame(sp_col_black());
+    mut rt_cmd = sp_tex_quad_cmd(rt.texture_id, 0, 0, 64, 64, 16.0 as f32, 16.0 as f32, 64.0 as f32, 64.0 as f32);
+    rt_cmd.screen_space = true;
+    rend.draw_textured_quad(&rt_cmd);
+    mut txt = SpRenderTextCmd {
+        x: 4.0 as f32, y: 4.0 as f32, text: "Hello v2!",
+        color: sp_col_white(), scale: 1, screen_space: true,
+    };
+    rend.draw_text(&txt);
+    rend.end_frame();
+
+    let comp_px: i32 = sp_canvas_get_pixel(cv, 32, 32);
+    if (comp_px != sp_col_red()) {
+        println("FAIL: RT composite pixel mismatch");
+        fails = fails + 1;
+    }
+
+    mut fx_cfg: SpPostFxConfig = sp_postfx_config_default();
+    fx_cfg.vignette_strength = 0.35 as f32;
+    sp_postfx_apply_canvas(cv, fx_cfg);
+
+    // 3. Headless SpGLBackendState multi-texture slot assignment & batched primitives
+    mut gl_st: *SpGLBackendState = sp_gl_state_create(&gl_null, &tm, 128, 128);
+    sp_gl_state_begin_frame(gl_st, sp_col_black());
+    let tex_a: i32 = sp_tex_mgr_create_rgba(tm, 8, 8, sp_tex_filter_nearest(), sp_tex_wrap_clamp());
+    let tex_b: i32 = sp_tex_mgr_create_rgba(tm, 8, 8, sp_tex_filter_nearest(), sp_tex_wrap_clamp());
+    mut c1 = sp_tex_quad_cmd(tex_a, 0, 0, 8, 8, 0.0 as f32, 0.0 as f32, 8.0 as f32, 8.0 as f32);
+    c1.screen_space = true;
+    mut c2 = sp_tex_quad_cmd(tex_b, 0, 0, 8, 8, 16.0 as f32, 0.0 as f32, 8.0 as f32, 8.0 as f32);
+    c2.screen_space = true;
+    sp_gl_state_draw_tex_quad(gl_st, &c1);
+    sp_gl_state_draw_tex_quad(gl_st, &c2);
+    mut lcmd = SpRenderLineCmd { x0: 0.0 as f32, y0: 0.0 as f32, x1: 20.0 as f32, y1: 10.0 as f32, thickness: 2.0 as f32, color: sp_col_green(), screen_space: true };
+    sp_gl_state_draw_line(gl_st, &lcmd);
+    sp_gl_state_draw_text(gl_st, &txt);
+    sp_gl_state_end_frame(gl_st);
+
+    unsafe {
+        if ((*gl_st).sprites_submitted < 2 || (*gl_st).lines_submitted != 1 || (*gl_st).draw_calls <= 0) {
+            println("FAIL: SpGLBackendState batch counters mismatch");
+            fails = fails + 1;
+        }
+    }
+
+    sp_gl_state_destroy(gl_st);
+    sp_rt_destroy_offscreen(rt, &tm);
+    rend.destroy();
+    sp_canvas_destroy(cv);
+    sp_tex_mgr_destroy(tm);
+
+    if (sph_alloc_count() != sph_free_count() || sph_current_bytes() != (0 as i64)) {
+        println("FAIL: test_gl_pipeline leaked heap memory");
+        sph_mem_dump_leaks();
+        fails = fails + 1;
+    }
+
+    if (fails == 0) {
+        println("PASS: test_gl_pipeline (mixed-case font, FBO/RT, scissor clip, batched GL, zero leaks)");
+        return 0;
+    }
+    return 1;
+}
+

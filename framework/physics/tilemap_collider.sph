@@ -1,0 +1,102 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Engine v2.0.0 - Greedy Tilemap Collision Merger
+// Merges adjacent solid tiles on SpTilemap collision layer into minimal static
+// AABB rigid bodies (plus optional one-way platform tiles).
+// ============================================================================
+
+import "../core/runtime_ffi.sph";
+import "../gameplay/tilemap.sph";
+import "shapes.sph";
+import "world.sph";
+
+fn sp_tilemap_build_colliders(w: *SpPhysicsWorld, tm: *SpTilemap, solid_tile_id: i32, one_way_tile_id: i32): i32 {
+    unsafe {
+        if ((w as i64) == (0 as i64) || (tm as i64) == (0 as i64)) { return 0; }
+        let cols: i32 = (*tm).cols;
+        let rows: i32 = (*tm).rows;
+        if (cols <= 0 || rows <= 0 || (*tm).tile_w <= 0 || (*tm).tile_h <= 0) { return 0; }
+
+        let cell_count: i64 = (cols as i64) * (rows as i64);
+        let visited: *u8 = sph_alloc(cell_count) as *u8;
+        memset(visited as *void, 0, cell_count);
+
+        mut created: i32 = 0;
+        let tw: f32 = (*tm).tile_w as f32;
+        let th: f32 = (*tm).tile_h as f32;
+
+        mut r: i32 = 0;
+        while (r < rows) {
+            mut c: i32 = 0;
+            while (c < cols) {
+                let idx0: i64 = (r as i64) * (cols as i64) + (c as i64);
+                let vp0: *u8 = ((visited as i64) + idx0) as *u8;
+                let tid: i32 = sp_tilemap_get(tm, sp_tmap_layer_collision(), c, r);
+                let is_target: bool = (tid == solid_tile_id || (one_way_tile_id > 0 && tid == one_way_tile_id));
+                if ((*vp0 == (0 as u8)) && is_target) {
+                    // Expand width maximally along current row for same tile kind
+                    mut w_tiles: i32 = 1;
+                    while (c + w_tiles < cols) {
+                        let idx_x: i64 = (r as i64) * (cols as i64) + ((c + w_tiles) as i64);
+                        let vpx: *u8 = ((visited as i64) + idx_x) as *u8;
+                        if (*vpx != (0 as u8)) { break; }
+                        if (sp_tilemap_get(tm, sp_tmap_layer_collision(), c + w_tiles, r) != tid) { break; }
+                        w_tiles = w_tiles + 1;
+                    }
+                    // Expand height downwards as long as full row span matches (only solid tiles merge vertically)
+                    mut h_tiles: i32 = 1;
+                    if (tid == solid_tile_id) {
+                        while (r + h_tiles < rows) {
+                            mut ok_row: bool = true;
+                            mut dc: i32 = 0;
+                            while (dc < w_tiles) {
+                                let idx_y: i64 = ((r + h_tiles) as i64) * (cols as i64) + ((c + dc) as i64);
+                                let vpy: *u8 = ((visited as i64) + idx_y) as *u8;
+                                if (*vpy != (0 as u8) || sp_tilemap_get(tm, sp_tmap_layer_collision(), c + dc, r + h_tiles) != tid) {
+                                    ok_row = false;
+                                    break;
+                                }
+                                dc = dc + 1;
+                            }
+                            if (!ok_row) { break; }
+                            h_tiles = h_tiles + 1;
+                        }
+                    }
+
+                    // Mark visited
+                    mut rr: i32 = 0;
+                    while (rr < h_tiles) {
+                        mut cc: i32 = 0;
+                        while (cc < w_tiles) {
+                            let idx_m: i64 = ((r + rr) as i64) * (cols as i64) + ((c + cc) as i64);
+                            *(((visited as i64) + idx_m) as *u8) = 1 as u8;
+                            cc = cc + 1;
+                        }
+                        rr = rr + 1;
+                    }
+
+                    // Create merged static body centered at tile rect
+                    let rw: f32 = (w_tiles as f32) * tw;
+                    let rh: f32 = (h_tiles as f32) * th;
+                    let cx: f32 = ((c as f32) * tw) + (rw * (0.5 as f32));
+                    let cy: f32 = ((r as f32) * th) + (rh * (0.5 as f32));
+                    mut desc: SpRigidBodyDesc = sp_rb_desc_default(sp_rb_static(), cx, cy);
+                    mut sh: SpShape2D = sp_shape_make_aabb(rw * (0.5 as f32), rh * (0.5 as f32));
+                    let bid: SpBodyId = sp_phys_create_body(w, &desc, &sh);
+                    if (bid.index >= 0) {
+                        if (one_way_tile_id > 0 && tid == one_way_tile_id) {
+                            sp_phys_set_one_way(w, bid, -1.0 as f32);
+                        }
+                        created = created + 1;
+                    }
+                }
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        sph_free(visited as *void);
+        return created;
+    }
+}
+

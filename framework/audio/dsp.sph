@@ -1,0 +1,131 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Engine v2.0.0 - Audio DSP Pipeline
+// Biquad LPF/HPF per mixing bus + Master soft-knee limiter (zero dependencies).
+// ============================================================================
+
+import "../math/scalar.sph";
+
+struct SpBiquadFilter {
+    enabled: bool,
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1_l: f32,
+    z2_l: f32,
+    z1_r: f32,
+    z2_r: f32,
+}
+
+struct SpAudioBusDsp {
+    filter: SpBiquadFilter,
+    muted: bool,
+    duck_gain: f32,
+}
+
+fn sp_biquad_identity(): SpBiquadFilter {
+    return SpBiquadFilter {
+        enabled: false,
+        b0: 1.0 as f32, b1: 0.0 as f32, b2: 0.0 as f32,
+        a1: 0.0 as f32, a2: 0.0 as f32,
+        z1_l: 0.0 as f32, z2_l: 0.0 as f32,
+        z1_r: 0.0 as f32, z2_r: 0.0 as f32,
+    };
+}
+
+fn sp_biquad_reset_state(&f: SpBiquadFilter): void {
+    f.z1_l = 0.0 as f32; f.z2_l = 0.0 as f32;
+    f.z1_r = 0.0 as f32; f.z2_r = 0.0 as f32;
+}
+
+fn sp_biquad_set_lowpass(&f: SpBiquadFilter, sample_rate: i32, cutoff_hz: f32, q: f32): void {
+    let sr: f32 = sp_max_f32(8000.0 as f32, sample_rate as f32);
+    let fc: f32 = sp_clamp_f32(cutoff_hz, 20.0 as f32, sr * (0.45 as f32));
+    let qv: f32 = sp_max_f32(0.1 as f32, q);
+    let w0: f32 = sp_tau() * fc / sr;
+    let c: f32 = sp_cos(w0);
+    let s: f32 = sp_sin(w0);
+    let alpha: f32 = s / ((2.0 as f32) * qv);
+    let a0: f32 = (1.0 as f32) + alpha;
+    let inv_a0: f32 = (1.0 as f32) / a0;
+    let one_minus_c: f32 = (1.0 as f32) - c;
+    f.b0 = (one_minus_c * (0.5 as f32)) * inv_a0;
+    f.b1 = one_minus_c * inv_a0;
+    f.b2 = f.b0;
+    f.a1 = (-(2.0 as f32) * c) * inv_a0;
+    f.a2 = ((1.0 as f32) - alpha) * inv_a0;
+    f.enabled = true;
+}
+
+fn sp_biquad_set_highpass(&f: SpBiquadFilter, sample_rate: i32, cutoff_hz: f32, q: f32): void {
+    let sr: f32 = sp_max_f32(8000.0 as f32, sample_rate as f32);
+    let fc: f32 = sp_clamp_f32(cutoff_hz, 20.0 as f32, sr * (0.45 as f32));
+    let qv: f32 = sp_max_f32(0.1 as f32, q);
+    let w0: f32 = sp_tau() * fc / sr;
+    let c: f32 = sp_cos(w0);
+    let s: f32 = sp_sin(w0);
+    let alpha: f32 = s / ((2.0 as f32) * qv);
+    let a0: f32 = (1.0 as f32) + alpha;
+    let inv_a0: f32 = (1.0 as f32) / a0;
+    let one_plus_c: f32 = (1.0 as f32) + c;
+    f.b0 = (one_plus_c * (0.5 as f32)) * inv_a0;
+    f.b1 = (-one_plus_c) * inv_a0;
+    f.b2 = f.b0;
+    f.a1 = (-(2.0 as f32) * c) * inv_a0;
+    f.a2 = ((1.0 as f32) - alpha) * inv_a0;
+    f.enabled = true;
+}
+
+fn sp_biquad_disable(&f: SpBiquadFilter): void {
+    f.enabled = false;
+    sp_biquad_reset_state(f);
+}
+
+fn sp_biquad_process_stereo(f: *SpBiquadFilter, in_l: f32, in_r: f32, out_l: *f32, out_r: *f32): void {
+    unsafe {
+        if ((f as i64) == (0 as i64)) {
+            *out_l = in_l; *out_r = in_r;
+            return;
+        }
+        if (!(*f).enabled) {
+            *out_l = in_l; *out_r = in_r;
+            return;
+        }
+        // Direct Form II Transposed
+        let yl: f32 = ((*f).b0 * in_l) + (*f).z1_l;
+        (*f).z1_l = ((*f).b1 * in_l) - ((*f).a1 * yl) + (*f).z2_l;
+        (*f).z2_l = ((*f).b2 * in_l) - ((*f).a2 * yl);
+
+        let yr: f32 = ((*f).b0 * in_r) + (*f).z1_r;
+        (*f).z1_r = ((*f).b1 * in_r) - ((*f).a1 * yr) + (*f).z2_r;
+        (*f).z2_r = ((*f).b2 * in_r) - ((*f).a2 * yr);
+
+        *out_l = yl;
+        *out_r = yr;
+    }
+}
+
+// Smooth soft-knee limiter preserving headroom above 0.85 while never clipping past +/-1.0
+fn sp_soft_limiter_sample(x: f32): f32 {
+    let ax: f32 = sp_abs_f32(x);
+    let thresh: f32 = 0.85 as f32;
+    if (ax <= thresh) { return x; }
+    let excess: f32 = ax - thresh;
+    // Asymptotic curve approaching 1.0 smoothly as excess grows
+    let shaped: f32 = thresh + ((0.15 as f32) * (excess / (excess + (0.15 as f32))));
+    let clamped: f32 = sp_min_f32(1.0 as f32, shaped);
+    if (x < (0.0 as f32)) { return -clamped; }
+    return clamped;
+}
+
+fn sp_bus_dsp_default(): SpAudioBusDsp {
+    return SpAudioBusDsp {
+        filter: sp_biquad_identity(),
+        muted: false,
+        duck_gain: 1.0 as f32,
+    };
+}
+

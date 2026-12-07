@@ -1,0 +1,79 @@
+<?php
+
+// ============================================================================
+// Phase 6 Test: v1.0.0 Compatibility Bridge (compat_v1.sph)
+// Verifies Phase 1 legacy modules, sp_occlusion_grid_from_v1, and
+// SpGameAppV1Adapter bridging v1 on_render(ctx) onto v2 SpGameApp::on_render.
+// ============================================================================
+
+import "../../framework/compat_v1.sph";
+
+fn assert_true(cond: bool, msg: string, fails: *i32): void {
+    unsafe {
+        if (!cond) {
+            println(msg);
+            *fails = (*fails) + 1;
+        }
+    }
+}
+
+class LegacyV1Game implements SpGameAppV1 {
+    inits: i32;
+    updates: i32;
+    renders: i32;
+
+    fn on_init(ctx: *SpEngineContext): Result<bool, SpError> {
+        this.inits = this.inits + 1;
+        return Ok(true);
+    }
+    fn on_update(ctx: *SpEngineContext, dt: f32): void {
+        this.updates = this.updates + 1;
+        unsafe {
+            if (this.updates >= 5) {
+                sp_engine_request_quit(*ctx, 0);
+            }
+        }
+    }
+    fn on_fixed_update(ctx: *SpEngineContext, fixed_dt: f32): void { }
+    fn on_render(ctx: *SpEngineContext): void { this.renders = this.renders + 1; }
+    fn on_shutdown(ctx: *SpEngineContext): void { }
+}
+
+fn main(): i32 {
+    sph_mem_reset_stats();
+    mut fail_cnt: i32 = 0;
+    let fails: *i32 = &fail_cnt;
+
+    mut g: SpTileGrid = sp_tile_grid_create(4, 4, 16);
+    sp_tile_grid_set(g, 1, 1, 1);
+    mut occ: SpOcclusionGrid = sp_occlusion_grid_from_v1(&g, 1, 1, -1);
+    assert_true(occ.cols == 4 && occ.tile_size == 16, "FAIL: compat v1 occlusion grid", fails);
+    sp_tile_grid_destroy(g);
+
+    mut legacy = new LegacyV1Game();
+    legacy.inits = 0;
+    legacy.updates = 0;
+    legacy.renders = 0;
+
+    mut cfg: SpEngineConfig = sp_config_default();
+    cfg.renderer = SpRendererMode::Headless;
+    cfg.audio_enabled = false;
+    cfg.worker_threads = -1;
+    let rc: i32 = sp_engine_run_v1(cfg, legacy);
+    assert_true(rc == 0 && legacy.inits == 1 && legacy.updates == 5, "FAIL: SpGameAppV1Adapter run", fails);
+    unsafe {
+        mut ad = new SpGameAppV1Adapter();
+        ad.inner = legacy;
+        ad.on_render(0 as *SpEngineContext, 0.5 as f32);
+    }
+    assert_true(legacy.renders == 1, "FAIL: SpGameAppV1Adapter on_render forward", fails);
+
+    if (sph_alloc_count() != sph_free_count() || sph_current_bytes() != (0 as i64)) {
+        println("FAIL: memory leak detected in test_compat_v1!");
+        sph_mem_dump_leaks();
+        return 1;
+    }
+    if (fail_cnt > 0) { return 1; }
+    println("PASS: test_compat_v1 (v1 legacy bridge, SpGameAppV1Adapter, zero leaks)");
+    return 0;
+}

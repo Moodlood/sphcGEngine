@@ -63,3 +63,66 @@ fn sp_studio_inspect_set_ui_rect(ui: *SpUiContext, id: SpUiId, x: f32, y: f32, w
         return true;
     }
 }
+
+fn sp_studio_inspect_add_component(ecs: *SpEcsWorld, id: SpEntityId, comp_id: i32): bool {
+    unsafe {
+        if ((ecs as i64) == (0 as i64)) { return false; }
+        if (!sp_obj_is_alive((*ecs).objects, id)) { return false; }
+        if (comp_id == sp_comp_transform()) {
+            sp_ecs_add_transform(*ecs, id, sp_transform_comp_default());
+            return true;
+        }
+        if (comp_id == sp_comp_sprite()) {
+            sp_ecs_add_sprite(*ecs, id, sp_sprite_comp_default(0, SpRecti { x: 0, y: 0, w: 32, h: 32 }));
+            return true;
+        }
+        if (comp_id == sp_comp_rigidbody()) {
+            sp_ecs_add_rigidbody(*ecs, id, sp_rigidbody_comp_default(1, 1.0 as f32));
+            return true;
+        }
+        if (comp_id == sp_comp_collider()) {
+            sp_ecs_add_collider(*ecs, id, sp_collider_comp_aabb(0.0 as f32, 0.0 as f32, 16.0 as f32, 16.0 as f32, false));
+            return true;
+        }
+        if (comp_id == sp_comp_light()) {
+            sp_ecs_add_light(*ecs, id, sp_light_comp_default(120.0 as f32, 1.0 as f32, 1.0 as f32, 1.0 as f32, 1.0 as f32));
+            return true;
+        }
+        if (comp_id == sp_comp_script()) {
+            sp_ecs_add_script(*ecs, id, sp_script_comp_default(1));
+            return true;
+        }
+        return false;
+    }
+}
+
+fn sp_studio_inspect_remove_component(ecs: *SpEcsWorld, id: SpEntityId, comp_id: i32): bool {
+    unsafe {
+        if ((ecs as i64) == (0 as i64)) { return false; }
+        if (!sp_obj_is_alive((*ecs).objects, id)) { return false; }
+        return sp_ecs_detach(*ecs, id, comp_id);
+    }
+}
+
+fn sp_studio_inspect_set_sprite_asset(ecs: *SpEcsWorld, id: SpEntityId, tex_id: i32, path: string): bool {
+    unsafe {
+        if ((ecs as i64) == (0 as i64)) { return false; }
+        mut sp: *SpSpriteComp = sp_ecs_get_sprite(*ecs, id);
+        if ((sp as i64) == (0 as i64)) {
+            sp_ecs_add_sprite(*ecs, id, sp_sprite_comp_default(tex_id, SpRecti { x: 0, y: 0, w: 32, h: 32 }));
+            sp = sp_ecs_get_sprite(*ecs, id);
+        }
+        if ((sp as i64) == (0 as i64)) { return false; }
+        (*sp).texture_id = tex_id;
+        let slen: i64 = sph_string_len(path);
+        mut w: i32 = 0;
+        mut i: i64 = 0 as i64;
+        while (i < slen && w < 63) {
+            (*sp).asset_path[w] = sph_string_char_at(path, i) as u8;
+            w = w + 1;
+            i = i + 1 as i64;
+        }
+        (*sp).asset_path[w] = 0 as u8;
+        return true;
+    }
+}

@@ -1,0 +1,396 @@
+<?php
+
+// ============================================================================
+// SantientPHP 2D Game Framework v2.0.0 - Built-In ECS Systems & World Runtime
+// Provides turn-key ECS execution systems connecting Transform, RigidBody,
+// Collider, Animator, ParticleEmitter, AudioSource, Camera2D, Light2D & Sprite
+// components with sub-tick render alpha interpolation.
+// ============================================================================
+
+import "../core/runtime_ffi.sph";
+import "../math/scalar.sph";
+import "../math/vec.sph";
+import "../math/geom.sph";
+import "../gfx/backend.sph";
+import "../gfx/camera.sph";
+import "../gfx/sprite_batch.sph";
+import "../gfx/lighting.sph";
+import "../physics/world.sph";
+import "../physics/shapes.sph";
+import "../gameplay/particles.sph";
+import "../audio/mixer.sph";
+import "object.sph";
+import "ecs.sph";
+import "transform_system.sph";
+import "events.sph";
+
+struct SpWorldRuntime {
+    ecs: SpEcsWorld,
+    phys: SpPhysicsWorld,
+    events: SpEventBus,
+    particles: SpParticlePool,
+    cam: SpCamera2D,
+    batch: SpSpriteBatch,
+    lightmap: SpLightmap,
+    has_lightmap: bool,
+    scratch_ids: *SpEntityId,
+    scratch_cap: i32,
+}
+
+fn sp_world_runtime_create(max_entities: i32, gx: f32, gy: f32, view_w: i32, view_h: i32): SpWorldRuntime {
+    mut cap: i32 = max_entities;
+    if (cap < 64) { cap = 64; }
+    unsafe {
+        let scratch: *SpEntityId = sph_alloc((cap as i64) * (8 as i64)) as *SpEntityId;
+        mut rt = SpWorldRuntime {
+            ecs: sp_ecs_create(cap),
+            phys: sp_phys_world_create(gx, gy, cap),
+            events: sp_event_bus_create(128, 32),
+            particles: sp_particle_pool_create(512),
+            cam: sp_camera_create(0, 0, view_w, view_h),
+            batch: sp_batch_create(1024),
+            lightmap: SpLightmap { width: 0, height: 0, total_pixels: 0, r_buf: 0 as *f32, g_buf: 0 as *f32, b_buf: 0 as *f32 },
+            has_lightmap: false,
+            scratch_ids: scratch,
+            scratch_cap: cap,
+        };
+        return rt;
+    }
+}
+
+fn sp_world_runtime_destroy(&rt: SpWorldRuntime): void {
+    unsafe {
+        if ((rt.scratch_ids as i64) != (0 as i64)) {
+            sph_free(rt.scratch_ids as *void);
+            rt.scratch_ids = 0 as *SpEntityId;
+        }
+    }
+    if (rt.has_lightmap) {
+        sp_lightmap_destroy(rt.lightmap);
+        rt.has_lightmap = false;
+    }
+    sp_batch_destroy(rt.batch);
+    sp_particle_pool_destroy(rt.particles);
+    sp_event_bus_destroy(rt.events);
+    sp_phys_world_destroy(rt.phys);
+    sp_ecs_destroy(rt.ecs);
+}
+
+fn sp_world_ensure_scratch(&rt: SpWorldRuntime): void {
+    unsafe {
+        if (rt.ecs.max_entities > rt.scratch_cap) {
+            if ((rt.scratch_ids as i64) != (0 as i64)) {
+                sph_free(rt.scratch_ids as *void);
+            }
+            rt.scratch_cap = rt.ecs.max_entities;
+            rt.scratch_ids = sph_alloc((rt.scratch_cap as i64) * (8 as i64)) as *SpEntityId;
+        }
+    }
+}
+
+// 1. Snapshot current world transforms for sub-tick render interpolation
+fn sp_sys_cache_prev_transforms(&ecs: SpEcsWorld, scratch_ids: *SpEntityId, scratch_cap: i32): void {
+    sp_xform_sync_hierarchy(ecs);
+    let mask: i64 = sp_comp_bit(sp_comp_transform());
+    let cnt: i32 = sp_ecs_query_mask(ecs, mask, scratch_ids, scratch_cap);
+    unsafe {
+        mut i: i32 = 0;
+        while (i < cnt) {
+            let idp: *SpEntityId = ((scratch_ids as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            let xf: *SpTransformComp = sp_ecs_get_transform(ecs, *idp);
+            if ((xf as i64) != (0 as i64)) {
+                (*xf).prev_world_x = (*xf).world_x;
+                (*xf).prev_world_y = (*xf).world_y;
+                (*xf).prev_world_rot = (*xf).world_rot;
+                (*xf).prev_world_sx = (*xf).world_sx;
+                (*xf).prev_world_sy = (*xf).world_sy;
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// 2. Sync RigidBody2D + Collider2D components with SpPhysicsWorld and step simulation
+fn sp_sys_physics_step(&ecs: SpEcsWorld, pw: *SpPhysicsWorld, fixed_dt: f32, scratch_ids: *SpEntityId, scratch_cap: i32): void {
+    unsafe {
+        if ((pw as i64) == (0 as i64)) { return; }
+        let mask: i64 = sp_comp_bit(sp_comp_transform()) | sp_comp_bit(sp_comp_rigidbody());
+        let cnt: i32 = sp_ecs_query_mask(ecs, mask, scratch_ids, scratch_cap);
+
+        // Ensure physics bodies exist and push user forces/velocities
+        mut i: i32 = 0;
+        while (i < cnt) {
+            let idp: *SpEntityId = ((scratch_ids as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            let id: SpEntityId = *idp;
+            let xf: *SpTransformComp = sp_ecs_get_transform(ecs, id);
+            let rb: *SpRigidBodyComp = sp_ecs_get_rigidbody(ecs, id);
+            if ((xf as i64) != (0 as i64) && (rb as i64) != (0 as i64)) {
+                if ((*rb).enabled && sp_obj_is_active_in_hierarchy(ecs.objects, id)) {
+                    let bid = SpBodyId { index: (*rb).body_idx, generation: (*rb).body_gen };
+                    mut bp: *SpRigidBody2D = sp_phys_get_body(pw, bid);
+                    if ((bp as i64) == (0 as i64)) {
+                        mut desc: SpRigidBodyDesc = sp_rb_desc_default((*rb).body_kind, (*xf).world_x, (*xf).world_y);
+                        desc.rotation = (*xf).world_rot;
+                        desc.mass = (*rb).mass;
+                        desc.friction = (*rb).friction;
+                        desc.restitution = (*rb).restitution;
+                        desc.gravity_scale = (*rb).gravity_scale;
+                        desc.linear_damping = (*rb).drag;
+                        mut shp: SpShape2D = sp_shape_make_aabb(16.0 as f32, 16.0 as f32);
+                        let col: *SpColliderComp = sp_ecs_get_collider(ecs, id);
+                        if ((col as i64) != (0 as i64)) {
+                            desc.layer = (*col).layer_mask;
+                            desc.mask_bits = (*col).collide_mask;
+                            desc.is_trigger = (*col).is_trigger;
+                            if ((*col).shape_kind == sp_shape_circle()) {
+                                shp = sp_shape_make_circle(sp_max_f32(1.0 as f32, (*col).radius));
+                            } else {
+                                shp = sp_shape_make_aabb(sp_max_f32(1.0 as f32, (*col).size_w * (0.5 as f32)), sp_max_f32(1.0 as f32, (*col).size_h * (0.5 as f32)));
+                            }
+                        }
+                        let new_bid: SpBodyId = sp_phys_create_body(pw, &desc, &shp);
+                        (*rb).body_idx = new_bid.index;
+                        (*rb).body_gen = new_bid.generation;
+                        bp = sp_phys_get_body(pw, new_bid);
+                        if ((bp as i64) != (0 as i64)) {
+                            (*bp).entity_index = id.index;
+                            (*bp).entity_gen = id.generation;
+                            (*bp).vel_x = (*rb).vel_x;
+                            (*bp).vel_y = (*rb).vel_y;
+                        }
+                    } else {
+                        (*bp).force_x = (*bp).force_x + (*rb).force_x;
+                        (*bp).force_y = (*bp).force_y + (*rb).force_y;
+                        (*rb).force_x = 0.0 as f32;
+                        (*rb).force_y = 0.0 as f32;
+                        if ((*rb).body_kind == sp_rb_kinematic()) {
+                            (*bp).x = (*xf).local_x;
+                            (*bp).y = (*xf).local_y;
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+
+        sp_phys_step_single(pw, fixed_dt);
+
+        // Read resolved poses back into ECS transforms & rigidbodies
+        i = 0;
+        while (i < cnt) {
+            let idp: *SpEntityId = ((scratch_ids as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            let id: SpEntityId = *idp;
+            let xf: *SpTransformComp = sp_ecs_get_transform(ecs, id);
+            let rb: *SpRigidBodyComp = sp_ecs_get_rigidbody(ecs, id);
+            if ((xf as i64) != (0 as i64) && (rb as i64) != (0 as i64)) {
+                let bid = SpBodyId { index: (*rb).body_idx, generation: (*rb).body_gen };
+                let bp: *SpRigidBody2D = sp_phys_get_body(pw, bid);
+                if ((bp as i64) != (0 as i64)) {
+                    (*rb).vel_x = (*bp).vel_x;
+                    (*rb).vel_y = (*bp).vel_y;
+                    if ((*rb).body_kind == sp_rb_dynamic()) {
+                        (*xf).local_x = (*bp).x;
+                        (*xf).local_y = (*bp).y;
+                        (*xf).local_rot = (*bp).rotation;
+                        (*xf).dirty = true;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// 3. Advance Animator components and sync Sprite source rect
+fn sp_sys_animators(&ecs: SpEcsWorld, dt: f32, scratch_ids: *SpEntityId, scratch_cap: i32): void {
+    let mask: i64 = sp_comp_bit(sp_comp_animator()) | sp_comp_bit(sp_comp_sprite());
+    let cnt: i32 = sp_ecs_query_mask(ecs, mask, scratch_ids, scratch_cap);
+    unsafe {
+        mut i: i32 = 0;
+        while (i < cnt) {
+            let idp: *SpEntityId = ((scratch_ids as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            let an: *SpAnimatorComp = sp_ecs_get_animator(ecs, *idp);
+            let sp: *SpSpriteComp = sp_ecs_get_sprite(ecs, *idp);
+            if ((an as i64) != (0 as i64) && (sp as i64) != (0 as i64)) {
+                if ((*an).enabled && (*an).playing && (*an).frame_count > 0 && (*an).frame_duration > (0.0001 as f32)) {
+                    (*an).timer = (*an).timer + dt;
+                    while ((*an).timer >= (*an).frame_duration) {
+                        (*an).timer = (*an).timer - (*an).frame_duration;
+                        (*an).current_frame = (*an).current_frame + 1;
+                        if ((*an).current_frame >= (*an).frame_count) {
+                            if ((*an).looping) {
+                                (*an).current_frame = 0;
+                            } else {
+                                (*an).current_frame = (*an).frame_count - 1;
+                                (*an).playing = false;
+                                (*an).finished = true;
+                                break;
+                            }
+                        }
+                    }
+                    let cols: i32 = sp_max_i32(1, (*an).sheet_cols);
+                    let fidx: i32 = (*an).current_frame;
+                    (*sp).src_x = (fidx % cols) * (*sp).src_w;
+                    (*sp).src_y = ((*an).current_clip * (*sp).src_h) + (fidx / cols) * (*sp).src_h;
+                }
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// 4. Advance ParticleEmitter components into shared SpParticlePool
+fn sp_sys_particles(&ecs: SpEcsWorld, pool: *SpParticlePool, dt: f32, scratch_ids: *SpEntityId, scratch_cap: i32): void {
+    unsafe {
+        if ((pool as i64) == (0 as i64)) { return; }
+        let mask: i64 = sp_comp_bit(sp_comp_transform()) | sp_comp_bit(sp_comp_emitter());
+        let cnt: i32 = sp_ecs_query_mask(ecs, mask, scratch_ids, scratch_cap);
+        mut i: i32 = 0;
+        while (i < cnt) {
+            let idp: *SpEntityId = ((scratch_ids as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            let xf: *SpTransformComp = sp_ecs_get_transform(ecs, *idp);
+            let em: *SpParticleEmitterComp = sp_ecs_get_emitter(ecs, *idp);
+            if ((xf as i64) != (0 as i64) && (em as i64) != (0 as i64)) {
+                if ((*em).enabled && (*em).rate > (0.0 as f32)) {
+                    (*em).timer = (*em).timer + dt;
+                    let interval: f32 = (1.0 as f32) / (*em).rate;
+                    while ((*em).timer >= interval) {
+                        (*em).timer = (*em).timer - interval;
+                        mut pe: SpParticleEmitter = sp_emitter_default((*xf).world_x, (*xf).world_y);
+                        pe.life_min = (*em).life; pe.life_max = (*em).life;
+                        pe.speed_min = (*em).speed_min; pe.speed_max = (*em).speed_max;
+                        pe.col_start = (*em).color;
+                        pe.col_end = ((*em).color & 16777215);
+                        sp_emitter_spawn_one(pool, &pe);
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        mut dummy_em: SpParticleEmitter = sp_emitter_default(0.0 as f32, 0.0 as f32);
+        dummy_em.rate = 0.0 as f32;
+        sp_particle_pool_update_simd(pool, &dummy_em, dt);
+    }
+}
+
+// 5. Update primary Camera2D from CameraComp + target follow
+fn sp_sys_camera_update(&ecs: SpEcsWorld, dt: f32, &cam: SpCamera2D, scratch_ids: *SpEntityId, scratch_cap: i32): void {
+    let mask: i64 = sp_comp_bit(sp_comp_transform()) | sp_comp_bit(sp_comp_camera());
+    let cnt: i32 = sp_ecs_query_mask(ecs, mask, scratch_ids, scratch_cap);
+    unsafe {
+        mut i: i32 = 0;
+        while (i < cnt) {
+            let idp: *SpEntityId = ((scratch_ids as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            let xf: *SpTransformComp = sp_ecs_get_transform(ecs, *idp);
+            let cc: *SpCameraComp = sp_ecs_get_camera(ecs, *idp);
+            if ((xf as i64) != (0 as i64) && (cc as i64) != (0 as i64)) {
+                if ((*cc).enabled && (*cc).is_primary) {
+                    cam.zoom = sp_max_f32(0.1 as f32, (*cc).zoom);
+                    if ((*cc).follow_index >= 0) {
+                        let fid = SpEntityId { index: (*cc).follow_index, generation: (*cc).follow_gen };
+                        let fxf: *SpTransformComp = sp_ecs_get_transform(ecs, fid);
+                        if ((fxf as i64) != (0 as i64)) {
+                            sp_camera_follow(cam, (*fxf).world_x, (*fxf).world_y, 8.0 as f32, dt);
+                        }
+                    } else {
+                        sp_camera_set_position(cam, (*xf).world_x, (*xf).world_y);
+                    }
+                    if ((*cc).shake_trauma > (0.0 as f32)) {
+                        sp_camera_add_trauma(cam, (*cc).shake_trauma);
+                        (*cc).shake_trauma = 0.0 as f32;
+                    }
+                    sp_camera_update(cam, dt);
+                    return;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    sp_camera_update(cam, dt);
+}
+
+// 6. Render visible SpriteComp entities with sub-tick alpha interpolation + SpriteBatch sorting
+fn sp_sys_render_world(&ecs: SpEcsWorld, backend: SpRenderBackend, &batch: SpSpriteBatch, &cam: SpCamera2D, alpha: f32, scratch_ids: *SpEntityId, scratch_cap: i32): i32 {
+    sp_xform_sync_hierarchy(ecs);
+    let t: f32 = sp_clamp01(alpha);
+    let mask: i64 = sp_comp_bit(sp_comp_transform()) | sp_comp_bit(sp_comp_sprite());
+    let cnt: i32 = sp_ecs_query_mask(ecs, mask, scratch_ids, scratch_cap);
+
+    backend.set_camera(&cam);
+    sp_batch_begin(batch);
+    mut drawn: i32 = 0;
+
+    unsafe {
+        mut i: i32 = 0;
+        while (i < cnt) {
+            let idp: *SpEntityId = ((scratch_ids as i64) + ((i as i64) * (8 as i64))) as *SpEntityId;
+            let id: SpEntityId = *idp;
+            if (sp_obj_is_visible(ecs.objects, id) && sp_obj_is_active_in_hierarchy(ecs.objects, id)) {
+                let xf: *SpTransformComp = sp_ecs_get_transform(ecs, id);
+                let sp: *SpSpriteComp = sp_ecs_get_sprite(ecs, id);
+                if ((xf as i64) != (0 as i64) && (sp as i64) != (0 as i64)) {
+                    if ((*xf).enabled && (*sp).enabled) {
+                        let wx: f32 = sp_lerp((*xf).prev_world_x, (*xf).world_x, t);
+                        let wy: f32 = sp_lerp((*xf).prev_world_y, (*xf).world_y, t);
+                        let wrot: f32 = sp_lerp((*xf).prev_world_rot, (*xf).world_rot, t);
+                        let wsx: f32 = sp_lerp((*xf).prev_world_sx, (*xf).world_sx, t);
+                        let wsy: f32 = sp_lerp((*xf).prev_world_sy, (*xf).world_sy, t);
+                        let dw: f32 = ((*sp).src_w as f32) * wsx;
+                        let dh: f32 = ((*sp).src_h as f32) * wsy;
+
+                        if ((*sp).texture_id > 0) {
+                            mut item = sp_sprite_make(
+                                (*sp).texture_id,
+                                (*sp).src_x, (*sp).src_y, (*sp).src_w, (*sp).src_h,
+                                wx, wy, dw, dh
+                            );
+                            item.color = (*sp).color;
+                            item.pivot_x = (*sp).pivot_x;
+                            item.pivot_y = (*sp).pivot_y;
+                            item.rotation = wrot;
+                            item.flip_x = (*sp).flip_x;
+                            item.flip_y = (*sp).flip_y;
+                            item.layer = (*sp).layer;
+                            item.sort_order = (*sp).sort_order;
+                            if (sp_batch_submit_culled(batch, item, cam)) {
+                                drawn = drawn + 1;
+                            }
+                        } else {
+                            // Untextured placeholder quad for entities without a texture
+                            mut q = sp_quad_cmd(wx, wy, sp_max_f32(8.0 as f32, dw), sp_max_f32(8.0 as f32, dh), (*sp).color, true);
+                            q.pivot_x = (*sp).pivot_x;
+                            q.pivot_y = (*sp).pivot_y;
+                            q.rotation = wrot;
+                            backend.draw_quad(&q);
+                            drawn = drawn + 1;
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+    sp_batch_flush(batch, backend);
+    return drawn;
+}
+
+// Convenience full fixed-step & frame-step on SpWorldRuntime
+fn sp_world_runtime_fixed_step(&rt: SpWorldRuntime, fixed_dt: f32): void {
+    sp_world_ensure_scratch(rt);
+    sp_sys_cache_prev_transforms(rt.ecs, rt.scratch_ids, rt.scratch_cap);
+    sp_sys_physics_step(rt.ecs, &rt.phys, fixed_dt, rt.scratch_ids, rt.scratch_cap);
+    sp_xform_sync_hierarchy(rt.ecs);
+}
+
+fn sp_world_runtime_update(&rt: SpWorldRuntime, dt: f32): void {
+    sp_world_ensure_scratch(rt);
+    sp_sys_animators(rt.ecs, dt, rt.scratch_ids, rt.scratch_cap);
+    sp_sys_particles(rt.ecs, &rt.particles, dt, rt.scratch_ids, rt.scratch_cap);
+    sp_sys_camera_update(rt.ecs, dt, rt.cam, rt.scratch_ids, rt.scratch_cap);
+    sp_event_dispatch_queued(rt.events);
+}
+
+fn sp_world_runtime_render(&rt: SpWorldRuntime, backend: SpRenderBackend, alpha: f32): i32 {
+    sp_world_ensure_scratch(rt);
+    return sp_sys_render_world(rt.ecs, backend, rt.batch, rt.cam, alpha, rt.scratch_ids, rt.scratch_cap);
+}

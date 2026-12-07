@@ -566,3 +566,44 @@ fn sp_phys_ccd_step_body(w: *SpPhysicsWorld, id: SpBodyId, dt: f32): bool {
         return hit_any;
     }
 }
+
+// Swept shape cast across world bodies matching layer_mask
+fn sp_phys_shape_cast(w: *SpPhysicsWorld, shape: *SpShape2D, start_x: f32, start_y: f32, rot: f32, dx: f32, dy: f32, layer_mask: i32, out_res: *SpSweepResult): bool {
+    unsafe {
+        if ((w as i64) == (0 as i64) || (shape as i64) == (0 as i64) || (out_res as i64) == (0 as i64)) {
+            return false;
+        }
+        mut pose = SpPose2D { x: start_x, y: start_y, rot: rot };
+        mut mover: SpAABB = sp_shape_compute_aabb(shape, &pose);
+        mut disp = SpVec2 { x: dx, y: dy };
+        let bsz: i64 = sizeof(SpRigidBody2D) as i64;
+        mut best_toi: f32 = 1.0 as f32;
+        mut best_nx: f32 = 0.0 as f32;
+        mut best_ny: f32 = 0.0 as f32;
+        mut hit_any: bool = false;
+        mut i: i32 = 0;
+        while (i < (*w).body_cap) {
+            let other: *SpRigidBody2D = (((*w).bodies as i64) + ((i as i64) * bsz)) as *SpRigidBody2D;
+            if ((*other).used && (*other).active && !(*other).is_trigger) {
+                let lbit: i32 = 1 << sp_clamp_i32((*other).layer, 0, 31);
+                if ((layer_mask & lbit) != 0) {
+                    mut sres = SpSweepResult { hit: false, toi: 1.0 as f32, normal_x: 0.0 as f32, normal_y: 0.0 as f32 };
+                    if (sp_phys_sweep_aabb(&mover, &disp, &((*other).aabb), &sres)) {
+                        if (sres.toi < best_toi) {
+                            best_toi = sres.toi;
+                            best_nx = sres.normal_x;
+                            best_ny = sres.normal_y;
+                            hit_any = true;
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        (*out_res).hit = hit_any;
+        (*out_res).toi = best_toi;
+        (*out_res).normal_x = best_nx;
+        (*out_res).normal_y = best_ny;
+        return hit_any;
+    }
+}

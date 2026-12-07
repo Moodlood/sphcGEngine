@@ -20,6 +20,11 @@ struct SpJointDesc {
     damping: f32,
     ref_angle: f32,
     collide_connected: bool,
+    axis_x: f32,
+    axis_y: f32,
+    motor_speed: f32,
+    max_motor_force: f32,
+    enable_motor: bool,
 }
 
 fn sp_joint_desc_distance(a: SpBodyId, b: SpBodyId, rest_len: f32): SpJointDesc {
@@ -34,6 +39,8 @@ fn sp_joint_desc_distance(a: SpBodyId, b: SpBodyId, rest_len: f32): SpJointDesc 
         damping: 0.0 as f32,
         ref_angle: 0.0 as f32,
         collide_connected: true,
+        axis_x: 1.0 as f32, axis_y: 0.0 as f32,
+        motor_speed: 0.0 as f32, max_motor_force: 0.0 as f32, enable_motor: false,
     };
 }
 
@@ -49,6 +56,8 @@ fn sp_joint_desc_revolute(a: SpBodyId, b: SpBodyId, anchor_a: SpVec2, anchor_b: 
         damping: 0.0 as f32,
         ref_angle: 0.0 as f32,
         collide_connected: false,
+        axis_x: 1.0 as f32, axis_y: 0.0 as f32,
+        motor_speed: 0.0 as f32, max_motor_force: 0.0 as f32, enable_motor: false,
     };
 }
 
@@ -64,6 +73,8 @@ fn sp_joint_desc_spring(a: SpBodyId, b: SpBodyId, rest_len: f32, stiffness: f32,
         damping: damping,
         ref_angle: 0.0 as f32,
         collide_connected: true,
+        axis_x: 1.0 as f32, axis_y: 0.0 as f32,
+        motor_speed: 0.0 as f32, max_motor_force: 0.0 as f32, enable_motor: false,
     };
 }
 
@@ -79,6 +90,25 @@ fn sp_joint_desc_fixed(a: SpBodyId, b: SpBodyId, ref_angle: f32): SpJointDesc {
         damping: 0.0 as f32,
         ref_angle: ref_angle,
         collide_connected: false,
+        axis_x: 1.0 as f32, axis_y: 0.0 as f32,
+        motor_speed: 0.0 as f32, max_motor_force: 0.0 as f32, enable_motor: false,
+    };
+}
+
+fn sp_joint_desc_prismatic(a: SpBodyId, b: SpBodyId, axis_x: f32, axis_y: f32, motor_speed: f32, max_motor_force: f32, enable_motor: bool): SpJointDesc {
+    return SpJointDesc {
+        kind: sp_joint_prismatic(),
+        body_a: a,
+        body_b: b,
+        local_ax: 0.0 as f32, local_ay: 0.0 as f32,
+        local_bx: 0.0 as f32, local_by: 0.0 as f32,
+        rest_length: 0.0 as f32,
+        stiffness: 0.0 as f32,
+        damping: 0.0 as f32,
+        ref_angle: 0.0 as f32,
+        collide_connected: false,
+        axis_x: axis_x, axis_y: axis_y,
+        motor_speed: motor_speed, max_motor_force: max_motor_force, enable_motor: enable_motor,
     };
 }
 
@@ -113,6 +143,11 @@ fn sp_phys_create_joint(w: *SpPhysicsWorld, desc: *SpJointDesc): SpJointId {
                 (*jp).damping = (*desc).damping;
                 (*jp).ref_angle = (*desc).ref_angle;
                 (*jp).collide_connected = (*desc).collide_connected;
+                (*jp).axis_x = (*desc).axis_x;
+                (*jp).axis_y = (*desc).axis_y;
+                (*jp).motor_speed = (*desc).motor_speed;
+                (*jp).max_motor_force = (*desc).max_motor_force;
+                (*jp).enable_motor = (*desc).enable_motor;
                 (*w).joint_count = (*w).joint_count + 1;
                 return SpJointId { index: (*jp).index, generation: (*jp).generation };
             }

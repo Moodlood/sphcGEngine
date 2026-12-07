@@ -13,6 +13,7 @@ import "canvas.sph";
 import "gl_context.sph";
 import "texture_manager.sph";
 import "camera.sph";
+import "render_target.sph";
 import "backend.sph";
 import "canvas_backend.sph";
 import "gl_backend.sph";
@@ -91,6 +92,36 @@ class SpRenderAuto implements SpRenderBackend {
         }
     }
 
+    fn set_render_target(rt: *SpRenderTarget): void {
+        if (this.active_kind == sp_backend_kind_opengl()) {
+            sp_gl_state_set_render_target(this.gl_state, rt);
+        } else {
+            sp_canvas_state_set_render_target(this.sw_state, rt);
+        }
+    }
+
+    fn set_custom_shader(shader_id: i32): void {
+        if (this.active_kind == sp_backend_kind_opengl()) {
+            sp_gl_state_set_custom_shader(this.gl_state, shader_id);
+        }
+    }
+
+    fn push_clip_rect(rect: *SpRecti): void {
+        if (this.active_kind == sp_backend_kind_opengl()) {
+            sp_gl_state_push_clip(this.gl_state, rect);
+        } else {
+            sp_canvas_state_push_clip(this.sw_state, rect);
+        }
+    }
+
+    fn pop_clip_rect(): void {
+        if (this.active_kind == sp_backend_kind_opengl()) {
+            sp_gl_state_pop_clip(this.gl_state);
+        } else {
+            sp_canvas_state_pop_clip(this.sw_state);
+        }
+    }
+
     fn draw_quad(cmd: *SpRenderQuadCmd): void {
         if (this.active_kind == sp_backend_kind_opengl()) {
             sp_gl_state_draw_quad(this.gl_state, cmd);
@@ -145,5 +176,20 @@ class SpRenderAuto implements SpRenderBackend {
         } else {
             sp_canvas_state_get_stats(this.sw_state, out_stats);
         }
+    }
+
+    fn rebind_targets(canvas_ptr: *SpCanvas, gl_ctx: *SpGLContext, tex_mgr: *SpTextureManager): void {
+        if (this.active_kind == sp_backend_kind_opengl()) {
+            sp_gl_state_rebind_targets(this.gl_state, gl_ctx, tex_mgr);
+        } else {
+            sp_canvas_state_rebind_targets(this.sw_state, canvas_ptr, tex_mgr);
+        }
+    }
+
+    fn consume_frame_presented(): bool {
+        if (this.active_kind == sp_backend_kind_opengl()) {
+            return sp_gl_state_consume_presented(this.gl_state);
+        }
+        return sp_canvas_state_consume_presented(this.sw_state);
     }
 }
